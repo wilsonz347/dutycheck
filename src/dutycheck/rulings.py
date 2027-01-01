@@ -96,6 +96,24 @@ CUSTOMS_AGREES_REGEX = re.compile(
 # text, as in 'of other materials.” The applicable subheading ...'.
 SENTENCE_BREAK_REGEX = re.compile(r"[.?!][\"”’']?\s+(?=[\"“]?[A-Z])")
 
+# A negated classification, as in "you suggest that this would not be classified
+# under X" or "cannot be considered for classification in X". The importer is
+# arguing against X, so X is not their proposal. A plain "not" isn't enough:
+# tariff wording like "not elsewhere specified" or "whether or not" is common.
+NEGATED_CLASSIFICATION_REGEX = re.compile(
+    r"""\b (?: not | cannot | can[’']t | never ) \s+ (?: be \s+ )?
+        (?: properly \s+ | correctly \s+ )?
+        (?: classif\w* | considered \s+ for \s+ classification )""",
+    re.IGNORECASE | re.VERBOSE,
+)
+# What ends a negation: in "should not be classified in X, but rather in Y", Y is
+# the importer's real proposal. A semicolon also starts a new clause.
+# Known limit: a clause that turns without one of these words ("not in X and
+# should be in Y") would also drop Y. No letter in the data does this today.
+NEGATION_ENDS_REGEX = re.compile(
+    r"\b(?:but|rather|instead|alternatively)\b|;", re.IGNORECASE
+)
+
 # Some letters have a "HOLDING" section with the final decision.
 HOLDING_SECTION_REGEX = re.compile(r"\bHOLDING\b")
 # Words showing a letter overturns or changes an earlier ruling.
@@ -112,7 +130,9 @@ def extract_codes(letter_text: str) -> list[tuple[str, str]]:
       final    - the code Customs decided on ("The applicable subheading ... will be").
       proposed - a code the importer suggested. If Customs agrees ("As you
                  suggest, the applicable subheading will be ..."), the code is
-                 recorded as both final and proposed.
+                 recorded as both final and proposed. A code the importer
+                 argues against ("you suggest this would not be classified
+                 under ...") is not a proposal.
       other    - a chapter 99 code. These add extra duties (e.g. on goods from
                  China) and are never the product's own classification.
       unknown  - anything else. When we can't tell, we say so instead of guessing.
@@ -138,7 +158,9 @@ def extract_codes(letter_text: str) -> list[tuple[str, str]]:
             codes_found.add((code, "proposed"))
         # Checked before "final": in "You state that the applicable subheading is
         # 1701.91.54", the code is the importer's claim, not Customs' decision.
-        elif is_inside_any(position, proposal_spans):
+        elif is_inside_any(position, proposal_spans) and not is_negated_proposal(
+            letter_text, position, proposal_spans
+        ):
             codes_found.add((code, "proposed"))
         elif in_final_statement:
             codes_found.add((code, "final"))
@@ -179,6 +201,36 @@ def find_sentence_spans(
         if phrase_regex.search(sentence):
             spans.append((start, end))
     return spans
+
+
+def is_negated_proposal(
+    letter_text: str, position: int, proposal_spans: list[tuple[int, int]]
+) -> bool:
+    """True if the importer is arguing against this code rather than proposing it.
+
+    "You suggest that this would not be classified under 3926.90.2100" argues
+    against the code.
+
+    The negation must be the importer's: it has to come after their phrase
+    ("you suggest that ... not ...") and before the code. When Customs writes
+    "this cannot be classified in X, as you suggest", Customs is rejecting the
+    importer's proposal X, so X stays proposed.
+
+    The negation covers every code after it in the same sentence, until the
+    clause turns with "but", "rather", "instead", "alternatively" or a semicolon.
+    """
+    for start, end in proposal_spans:
+        if start <= position < end:
+            before_code = letter_text[start:position]
+            phrases = list(IMPORTER_PROPOSAL_REGEX.finditer(before_code))
+            if not phrases:
+                return False
+            after_phrase = before_code[phrases[-1].end() :]
+            negations = list(NEGATED_CLASSIFICATION_REGEX.finditer(after_phrase))
+            if not negations:
+                return False
+            return not NEGATION_ENDS_REGEX.search(after_phrase[negations[-1].end() :])
+    return False
 
 
 def is_inside_any(position: int, spans: list[tuple[int, int]]) -> bool:

@@ -122,6 +122,13 @@ Special cases:
   uses Customs' wording, but X is the importer's claim, so it is `proposed`.
 - **Customs agreeing.** In "As you suggest, the applicable subheading will be X",
   X is recorded as both `final` and `proposed`.
+- **Importer arguing against a code.** In "you suggest that this would not be
+  classified under X", X is not a proposal. This only applies when the negation
+  is the importer's, coming after their phrase. In "this cannot be classified in
+  X, as you suggest", Customs is rejecting the importer's proposal, so X stays
+  `proposed`. The negation ends at "but", "rather", "instead", "alternatively" or
+  a semicolon: in "should not be classified in X, but rather in Y", Y is the
+  proposal.
 - **Revocations.** Letters that revoke an earlier ruling quote it, including its
   old "will be" sentence. In those letters, only statements after the HOLDING
   section, where the new decision appears, count as final.
