@@ -134,10 +134,14 @@ def build() -> None:
     )
     con.executemany("insert into ruling_codes values (?, ?, ?)", rows)
 
-    # Test set: exactly one final code. Multi-code letters and no-code letters are out.
+    # Test set: exactly one final code. Multi-code letters and no-code letters are out,
+    # and so are letters with a HOLDING section, where quoted codes can look final.
     con.execute("""
         create or replace table rulings as
-        select r.*, coalesce(f.n = 1, false) as test_eligible
+        select r.*,
+               coalesce(f.n = 1, false)
+               and not regexp_matches(original_ruling_text, '\\bHOLDING\\b')
+               as test_eligible
         from rulings r
         left join (
             select ruling_id, count(distinct replace(code, '.', '')) n
