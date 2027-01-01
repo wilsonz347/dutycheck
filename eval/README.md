@@ -10,6 +10,26 @@ come across them. See section 5 of [docs/PROJECT_GUIDE.md](../docs/PROJECT_GUIDE
 | `excluded_rulings.csv` | Rulings left out after manual review, with the reason for each. |
 | `description_edits.csv` | Phrases removed from product descriptions because they hinted at the answer. |
 
-To change the test set on purpose, add rulings to `excluded_rulings.csv`
-and run `uv run python -m dutycheck.test_set --refill`, then review the new
-cases it lists.
+## The test set is frozen
+
+Every case was reviewed by hand, so the test set should only change on
+purpose. `uv run python -m dutycheck.test_set` rebuilds exactly the listed
+cases and never changes these files.
+
+If that build stops with a mismatch, something upstream changed (usually the
+extraction rules in `rulings.py`). Don't accept it straight away: compare
+`data/test_set/audit_changed.csv` with the reviewed `data/test_set/audit.csv`
+first.
+
+## Changing the test set on purpose
+
+1. Add the rulings to remove to `excluded_rulings.csv`, with a reason.
+2. Run `uv run python -m dutycheck.test_set --refill`. It keeps every other
+   case, fills the gaps, and rewrites `test_set_ids.csv` and
+   `test_set_fingerprint.txt`. It prints every case it added, removed or
+   changed.
+3. Review the new cases in `data/test_set/audit.csv` against their original
+   ruling letters.
+4. Commit `excluded_rulings.csv`, `test_set_ids.csv` and
+   `test_set_fingerprint.txt` together, so the reviewed list and its
+   fingerprint always match.

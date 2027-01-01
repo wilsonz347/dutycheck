@@ -4,8 +4,12 @@ An AI agent that checks a proposed import tariff code against past
 U.S. Customs rulings, then recommends: agree, disagree, need
 information, or escalate. A person approves every decision.
 
-**Status:** in development. The rulings data and the test set are
-built. No agent results yet.
+**Status:** in development. Only data preparation is done; there is no
+agent yet, so there are no results.
+
+- **Done:** rulings database, and a reviewed test set of 200 cases.
+- **Not started:** tariff schedule and duty rates data, search baseline,
+  the agent, verification, API and demo.
 
 For how the project works, see [docs/PROJECT_GUIDE.md](docs/PROJECT_GUIDE.md).
 
