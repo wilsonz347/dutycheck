@@ -1,0 +1,45 @@
+# DutyCheck
+
+AI agent that checks a proposed U.S. import tariff code against past
+Customs rulings and recommends: agree, disagree, need information, or
+escalate. A person approves every decision. See README.md for roadmap.
+
+## Working together
+- Claude writes boilerplate and routine code: setup, wiring, tests, refactors.
+- I make the decisions. Ask me before:
+  - choosing or changing the data source or schema
+  - changing how the agent decides agree / disagree / need info / escalate
+  - adding a dependency
+  - anything that changes what users see in the API
+- When a choice comes up, give me the options with a recommendation. Don't pick silently.
+- Keep replies short and in plain English. Lead with the answer, use a few short
+  bullets, and skip detail I didn't ask for. If there's more, offer it in one line.
+
+## Commands
+- Install: `uv sync`
+- Test: `uv run pytest`
+- Lint: `uv run ruff check .` / format: `uv run ruff format .`
+
+## Data rules
+Rulings come from an unofficial Hugging Face copy of Customs' CROSS site
+(`orlandowhite/hts-cross-rulings`). CROSS blocks scripted downloads.
+- Never commit or re-upload the rulings file. The pipeline script downloads it into `data/`.
+- Don't trust the `hts_code` column. Extract codes from `original_ruling_text`.
+- Drop rows that have no ruling text.
+- Treat pre-2022 ruling numbers as unreliable. Don't cite them without checking.
+- Only give the model fields that can't reveal the answer code. Check each field
+  before using it as the product description.
+- Use the latest HTS edition. Check for a newer edition or revision before relying on one.
+
+## Local model
+- Model: Qwen3.5-9B through Ollama (`qwen3.5:9b-q4_K_M`). Keep the model name in
+  config, never hardcoded.
+- Run Ollama as the Mac app, not in Docker, because Docker on a Mac can't use the
+  Apple GPU. Only the API goes in Docker, and it calls Ollama on the host.
+- Context window: 8K tokens. Try 16K only if memory allows (16 GB Mac).
+- Send the agent 3 to 5 relevant passages, never full rulings.
+
+## Layout
+- `src/dutycheck/`: package code
+- `tests/`: pytest tests
+- `data/`: local datasets and `*.duckdb` files, gitignored. Never commit data.
