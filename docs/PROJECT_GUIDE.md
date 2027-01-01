@@ -8,34 +8,39 @@ Every product imported into the U.S. is assigned a tariff code (an HTS code, suc
 as `7013.99.1000`), which sets the duty owed. A wrong code can mean overpaying, or
 underpaying and facing penalties.
 
-DutyCheck takes a product description and a proposed tariff code, compares them
-with past U.S. Customs rulings, and recommends one of four verdicts:
+The goal: DutyCheck will take a product description and a proposed tariff code,
+compare them with past U.S. Customs rulings, and recommend one of four verdicts:
 
 - **agree**: the rulings support the proposed code.
 - **disagree**: the rulings point to a different code.
 - **need information**: the description is too vague to decide.
 - **escalate**: the case needs an expert.
 
-A person approves every verdict.
+A person will approve every verdict.
+
+**What exists today** is the data preparation: the rulings database and a
+reviewed test set for measuring the agent. The agent, search, and tariff data
+are not built yet. Sections 4 and 5 describe what is built; section 6 lists
+what is planned.
 
 ## 2. Overview
 
 ```
-  Data sources                Database (DuckDB)           Agent
-  ────────────                ─────────────────           ─────
+  Data sources                Database (DuckDB)           Agent (planned)
+  ────────────                ─────────────────           ───────────────
   Customs rulings  ──────▶  rulings, ruling_codes  ──┐
-  Tariff schedule  ──────▶  hts (planned)          ──┼──▶  searches rulings,
-  Yearly duty rates ─────▶  duty_rates (planned)   ──┘     asks the local model,
-                                                           returns a verdict
-                                                              │
-                                                              ▼
+  Tariff schedule  ──────▶  hts (planned)          ──┼──▶  will search rulings,
+  Yearly duty rates ─────▶  duty_rates (planned)   ──┘     ask the local model,
+  (planned)                                                return a verdict
+                            Test set (eval/)                  │
+                            measures the agent                ▼
                                                        person approves
 ```
 
 | Component | Status |
 |---|---|
 | Rulings pipeline (`src/dutycheck/rulings.py`) | Built |
-| Test set (`src/dutycheck/test_set.py`) | Built, under review |
+| Test set (`src/dutycheck/test_set.py`) | Built |
 | Tariff schedule and duty rates pipelines | Planned |
 | Search baseline | Planned |
 | Agent loop, verification, API and demo | Planned |
@@ -56,16 +61,16 @@ A person approves every verdict.
   instead of it.
 - **DuckDB.** A database that runs inside Python and is stored as one file,
   `data/dutycheck.duckdb`. It runs SQL on large files quickly without a server.
-- **Local model.** The agent uses Qwen3.5-9B, run on this Mac through Ollama, so no
-  data is sent to an outside service.
+- **Local model (planned).** The agent will use Qwen3.5-9B, run on this Mac
+  through Ollama, so no data is sent to an outside service. No code uses it yet.
 
 ## 4. Rulings pipeline (`src/dutycheck/rulings.py`)
 
 ### Purpose
 
 Turns the raw rulings file into two tables that later steps rely on. The test set
-is drawn from rulings with one clear answer, and the agent searches the same
-tables for evidence.
+is drawn from rulings with one clear answer, and the planned agent will search
+the same tables for evidence.
 
 Run with `uv run python -m dutycheck.rulings`.
 
@@ -174,10 +179,10 @@ alternative wordings. Run `uv run pytest`.
 
 ### Purpose
 
-Chooses 200 real cases for measuring the agent: 100 where Customs agreed with the
-importer's proposed code and 100 where it didn't. The agent gets the product
-description and the proposed code, and its verdict is compared with what Customs
-decided.
+Chooses 200 real cases for measuring the agent once it exists: 100 where Customs
+agreed with the importer's proposed code and 100 where it didn't. The agent will
+get the product description and the proposed code, and its verdict will be
+compared with what Customs decided.
 
 Run with `uv run python -m dutycheck.test_set`, after the rulings pipeline.
 
@@ -220,7 +225,7 @@ choice and doesn't reflect how often importers are actually wrong.
 
 ### Description cleaning
 
-The agent sees the long product description, because the short one ("powder",
+The agent will see the long product description, because the short one ("powder",
 "tool bag") is usually too vague to classify. Sentences that mention
 classification ("It is not classified as a bicycle") or point to another ruling
 ("similar to the product in NY N014655") are removed, along with any tariff code.
