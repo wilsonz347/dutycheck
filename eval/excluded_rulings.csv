@@ -1,0 +1,12 @@
+ruling_id,reason
+NY N329906,Near-duplicate of NY N324625 (same glass pieces product)
+NY N343921,Near-duplicate of NY N343695 (refrigerator water filters)
+NY N342996,Near-duplicate of NY N343695 (refrigerator water filters)
+NY N332035,Near-duplicate of NY N332870 (women's cotton knit blouse)
+NY N325837,Near-duplicate of NY N325741 (wooden beads on jute rope)
+NY N329854,Extracted proposal is from a sentence about imports into South Korea; the actual U.S. proposal is too short to use
+NY N336500,"Importer's statement is a rules-of-origin argument, not a classification proposal"
+NY N336271,"Importer's statement is a rules-of-origin argument, not a classification proposal"
+NY N332271,Letter covers two products; one has three possible codes depending on mesh size; proposed code does not exist
+NY N340263,Letter classifies one style under a different code than the rest
+NY N339867,Importer argued against the chosen code (negated proposal)

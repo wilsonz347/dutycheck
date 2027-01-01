@@ -149,3 +149,55 @@ def test_malformed_code_is_dropped():
 
 def test_will_be_subheading_wording():
     assert extract_codes(WILL_BE_SUBHEADING) == [("9503.00.0073", "final")]
+
+
+# NY N333135: "You have suggested" wording.
+HAVE_SUGGESTED = (
+    "You have suggested that the yarn should be classified under subheading "
+    "5206.11.0000, Harmonized Tariff Schedule of the United States, (HTSUS), which "
+    "provides for “Cotton yarn (other than sewing thread), containing less than 85 "
+    "percent by weight of cotton, not put up for retail sale: Single yarn, of uncombed "
+    "fibers: Not exceeding"
+)
+
+# NY N343624: Customs agrees with the importer in the decision sentence itself.
+CUSTOMS_AGREES = (
+    "As you suggest in your letter, the applicable subheading for the 3-in-1 Ear, "
+    "Forehead and Touchless Infrared Thermometer will be 9025.19.8010, HTSUS, which "
+    "provides for “Hydrometers and similar floating instruments, thermometers, "
+    "pyrometers, barometers, hygrometers and psychrometers, recording or no"
+)
+
+# NY N324344: the importer's claim uses Customs' own "applicable subheading" wording.
+IMPORTER_USES_FINAL_WORDING = (
+    "In your letter, you suggest the applicable subheading for the Star Shower motion "
+    "image projector is 9008.50.4000, Harmonized Tariff Schedule of the United States "
+    "(HTSUS)."
+)
+
+# NY N337193: a sentence ending in a closing quote, right before the decision.
+QUOTE_BEFORE_DECISION = (
+    "As the paper would not be considered made from man-made fibers, the proposed "
+    "subheading would not be appropriate for this product and instead it would be "
+    "classified as being made “of other materials.” The applicable subheading for this "
+    "“Paper Pumpkin,” item number DV6-OXRFA503, will be 6702.90.6500, HTSUS."
+)
+
+
+def test_have_suggested_is_proposed():
+    assert ("5206.11.0000", "proposed") in extract_codes(HAVE_SUGGESTED)
+
+
+def test_customs_agreeing_gives_final_and_proposed():
+    assert extract_codes(CUSTOMS_AGREES) == [
+        ("9025.19.8010", "final"),
+        ("9025.19.8010", "proposed"),
+    ]
+
+
+def test_importer_claim_is_not_final():
+    assert extract_codes(IMPORTER_USES_FINAL_WORDING) == [("9008.50.4000", "proposed")]
+
+
+def test_sentence_ending_in_quote_keeps_final():
+    assert extract_codes(QUOTE_BEFORE_DECISION) == [("6702.90.6500", "final")]

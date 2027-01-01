@@ -35,8 +35,9 @@ A person approves every verdict.
 | Component | Status |
 |---|---|
 | Rulings pipeline (`src/dutycheck/rulings.py`) | Built |
+| Test set (`src/dutycheck/test_set.py`) | Built, under review |
 | Tariff schedule and duty rates pipelines | Planned |
-| Test set and search baseline | Planned |
+| Search baseline | Planned |
 | Agent loop, verification, API and demo | Planned |
 
 ## 3. Background
@@ -111,15 +112,21 @@ wording:
 | Role | Rule |
 |---|---|
 | `final` | Appears in the "applicable subheading ... will be" sentence and has 8 or 10 digits |
-| `proposed` | Appears in a sentence such as "you suggest classification under ..." |
+| `proposed` | Appears in a sentence where the importer suggests a code ("you suggest", "you have suggested", "you assert", ...) |
 | `other` | Starts with `99` |
 | `unknown` | None of the above |
 
-Letters that revoke an earlier ruling quote it, including its old "will be"
-sentence. In those letters, only statements after the HOLDING section, where the
-new decision appears, count as final.
+Special cases:
 
-### Test set criteria
+- **Importer claims come first.** "You suggest the applicable subheading is X"
+  uses Customs' wording, but X is the importer's claim, so it is `proposed`.
+- **Customs agreeing.** In "As you suggest, the applicable subheading will be X",
+  X is recorded as both `final` and `proposed`.
+- **Revocations.** Letters that revoke an earlier ruling quote it, including its
+  old "will be" sentence. In those letters, only statements after the HOLDING
+  section, where the new decision appears, count as final.
+
+### Test-eligible rulings
 
 A ruling is test-eligible if it has:
 
@@ -152,15 +159,123 @@ evidence.
 ### Tests
 
 `tests/test_rulings.py` checks code extraction on excerpts of real letters: a
-single code, several codes, a rejected importer suggestion, chapter 99 codes, no
-code, a revocation, a mistyped code, and alternative wordings. Run `uv run pytest`.
+single code, several codes, a rejected importer suggestion, Customs agreeing with
+the importer, chapter 99 codes, no code, a revocation, a mistyped code, and
+alternative wordings. Run `uv run pytest`.
 
-## 5. Planned components
+## 5. Test set (`src/dutycheck/test_set.py`)
 
-- **Test set and search baseline.** Split rulings into a test set and a search
-  set so no test ruling is used as its own evidence. Then measure how often the
-  most similar past ruling has the right code. The agent should beat this score.
+### Purpose
+
+Chooses 200 real cases for measuring the agent: 100 where Customs agreed with the
+importer's proposed code and 100 where it didn't. The agent gets the product
+description and the proposed code, and its verdict is compared with what Customs
+decided.
+
+Run with `uv run python -m dutycheck.test_set`, after the rulings pipeline.
+
+### Which rulings can be chosen
+
+A candidate ruling must:
+
+- be test-eligible (section 4) and dated 2022 or later,
+- have exactly one importer-proposed code with 10 digits. Chapter 98 codes are
+  excluded: they are special duty provisions claimed on top of the product's
+  code, not alternatives to it. 8-digit proposals are excluded because Customs'
+  answers are almost always 10 digits, so an 8-digit proposal would almost
+  always mean "disagree", a shortcut the agent could learn,
+- have an answer that doesn't depend on quota limits,
+- still have a usable description after cleaning (below).
+
+Each candidate goes into one group:
+
+| Group | Meaning |
+|---|---|
+| `agree` | Customs' final code is the importer's proposed code |
+| `disagree` | Customs chose a different code |
+
+Cases where the two codes differ only in the last two digits are left out. The
+duty rate is the same, so they are neither a clean agree nor a clean disagree.
+
+### Sampling
+
+Each group is shuffled with a fixed random seed (`RANDOM_SEED` in the code) and
+cases are taken in that order until the group has 100, with a cap on cases per
+chapter: 12 for disagree, 13 for agree. The cap stops a few large chapters from
+dominating. It is applied to each group separately, because agree cases are
+concentrated in a few chapters (machinery, toys, electronics, instruments). The
+agree cap is 13 because after manual review removed some agree cases, a cap of 12
+only fit 98. Because so few agree cases exist, the agree group is close to all of
+them, while the disagree group is a random sample.
+
+Results should be reported separately for each group. The 50/50 split is a design
+choice and doesn't reflect how often importers are actually wrong.
+
+### Description cleaning
+
+The agent sees the long product description, because the short one ("powder",
+"tool bag") is usually too vague to classify. Sentences that mention
+classification ("It is not classified as a bicycle") or point to another ruling
+("similar to the product in NY N014655") are removed, along with any tariff code.
+The original description is kept in the audit file.
+
+### Manual review
+
+Every case was reviewed by hand using the audit file. Decisions are stored in two
+committed files, keyed by ruling ID, and applied each time the script runs:
+
+- `eval/excluded_rulings.csv`: rulings left out, with the reason. Mostly
+  near-duplicates, where one importer asked about almost the same product in
+  several letters. Keeping all of them would reward the agent for seeing the same
+  product several times.
+- `eval/description_edits.csv`: phrases to remove or reword in a description,
+  such as Customs' conclusions ("not street legal") or tariff wording. If a phrase
+  is no longer found, the script stops instead of skipping it.
+
+Excluded rulings are skipped during sampling rather than removed beforehand, so
+excluding a case swaps in the next one without changing the rest of the sample.
+
+### Output files
+
+| File | Contents | Committed |
+|---|---|---|
+| `eval/test_set_ids.csv` | ruling IDs only | Yes |
+| `data/test_set/inputs.csv` | what the agent sees: case ID, date, cleaned description, proposed code | No |
+| `data/test_set/answer_key.csv` | case ID, ruling ID, group, proposed and final code | No |
+| `data/test_set/audit.csv` | everything above plus the source sentences, for manual review | No |
+
+The agent's input file has no ruling ID and no answer. Case IDs (`case_3f9a2c`)
+are derived from the ruling ID, so they stay the same when other cases are
+swapped, and they look random, so they don't reveal the group. Every code is
+written in one format (`8302.49.6055`), so the code's style doesn't reveal the
+group either.
+
+The agree/disagree labels are kept out of git so the agent can't come across
+them. They are rebuilt from the database by the script. The files in `data/` are
+built from the rulings dataset, so they also stay out of git.
+
+### Rules for later components
+
+- **Time rule.** For each test case, search may only use rulings published before
+  that case's date. An importer can only rely on rulings that already exist.
+- **No self-lookup.** The 200 test rulings are removed from the search data
+  entirely.
+- **Answers are historical.** The answer is the code Customs gave at the time.
+  Some codes may have been renumbered since, which will be checked once the 2027
+  tariff schedule is loaded.
+
+### Tests
+
+`tests/test_test_set.py` checks that description cleaning removes a leaking
+sentence and stray codes, and that sampling respects the chapter cap and gives the
+same result for the same seed.
+
+## 6. Planned components
+
+- **Search baseline.** Search past rulings (following the time rule) and measure
+  how often the most similar one has the right code. The agent should beat this
+  score.
 - **Tariff schedule and duty rates.** Load the official code list and yearly duty
-  rates from USITC.
+  rates from USITC, and check the test set's answers against the 2027 schedule.
 - **Agent loop.** Search the rulings, send 3 to 5 short passages to the local
   model, and return a verdict.

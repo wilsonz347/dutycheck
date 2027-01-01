@@ -68,18 +68,33 @@ FINAL_STATEMENT_REGEX = re.compile(
 )
 
 # Phrases showing the importer is suggesting a code, e.g. "you suggest
-# classification under 9817.00.5000". Customs often rejects these suggestions.
+# classification under 9817.00.5000" or "You have suggested that ... is under
+# 8517.62.0090". Customs often rejects these suggestions.
+# We don't match "you requested a tariff classification ruling", which is in
+# nearly every letter and names no code.
 IMPORTER_PROPOSAL_REGEX = re.compile(
     r"""
-      \b you \s+ (?: suggest | propose | believe | contend | claim )
+      \b you \s+ (?: have \s+ | had \s+ )? (?: also \s+ )?
+         (?: suggest | propose | believe | contend | claim | assert ) \w*
+    | \b you \s+ (?: also \s+ )? state \s+ that
+    | \b you \s+ (?: have \s+ )? (?: also \s+ )? requested \s+ classification
     | \b (?: suggested | proposed ) \s+ (?: classification | subheading )
     | \b classification \s+ you \s+ (?: suggest | propose )
     """,
     re.IGNORECASE | re.VERBOSE,
 )
 
-# A rough sentence break: a period, then a space, then a capital letter.
-SENTENCE_BREAK_REGEX = re.compile(r"\.\s+(?=[A-Z])")
+# "As you suggest, the applicable subheading will be ...": Customs agreeing with
+# the importer. The code is both the importer's proposal and the final decision.
+CUSTOMS_AGREES_REGEX = re.compile(
+    r"\b as \s+ you \s+ (?: have \s+ )? (?: also \s+ )? (?: suggest | propose ) \w*",
+    re.IGNORECASE | re.VERBOSE,
+)
+
+# A rough sentence break: a period (or ? or !), an optional closing quote, a
+# space, then a capital letter. The quote matters: letters often quote tariff
+# text, as in 'of other materials.” The applicable subheading ...'.
+SENTENCE_BREAK_REGEX = re.compile(r"[.?!][\"”’']?\s+(?=[\"“]?[A-Z])")
 
 # Some letters have a "HOLDING" section with the final decision.
 HOLDING_SECTION_REGEX = re.compile(r"\bHOLDING\b")
@@ -95,7 +110,9 @@ def extract_codes(letter_text: str) -> list[tuple[str, str]]:
 
     Roles:
       final    - the code Customs decided on ("The applicable subheading ... will be").
-      proposed - a code the importer suggested.
+      proposed - a code the importer suggested. If Customs agrees ("As you
+                 suggest, the applicable subheading will be ..."), the code is
+                 recorded as both final and proposed.
       other    - a chapter 99 code. These add extra duties (e.g. on goods from
                  China) and are never the product's own classification.
       unknown  - anything else. When we can't tell, we say so instead of guessing.
@@ -104,23 +121,29 @@ def extract_codes(letter_text: str) -> list[tuple[str, str]]:
     with different roles if the letter mentions it in different places.
     """
     final_spans = find_final_statement_spans(letter_text)
-    proposal_spans = find_importer_proposal_spans(letter_text)
+    proposal_spans = find_sentence_spans(letter_text, IMPORTER_PROPOSAL_REGEX)
+    agreement_spans = find_sentence_spans(letter_text, CUSTOMS_AGREES_REGEX)
 
     codes_found = set()
     for match in ANY_CODE_REGEX.finditer(letter_text):
         code, position = match.group(), match.start()
-        digit_count = len(code.replace(".", ""))
+        # A real final code has 8 or 10 digits. 6-digit codes are too general to be the answer.
+        has_final_length = len(code.replace(".", "")) in (8, 10)
+        in_final_statement = has_final_length and is_inside_any(position, final_spans)
 
         if code.startswith("99"):
-            role = "other"
-        # A real final code has 8 or 10 digits. 6-digit codes are too general to be the answer.
-        elif digit_count in (8, 10) and is_inside_any(position, final_spans):
-            role = "final"
+            codes_found.add((code, "other"))
+        elif in_final_statement and is_inside_any(position, agreement_spans):
+            codes_found.add((code, "final"))
+            codes_found.add((code, "proposed"))
+        # Checked before "final": in "You state that the applicable subheading is
+        # 1701.91.54", the code is the importer's claim, not Customs' decision.
         elif is_inside_any(position, proposal_spans):
-            role = "proposed"
+            codes_found.add((code, "proposed"))
+        elif in_final_statement:
+            codes_found.add((code, "final"))
         else:
-            role = "unknown"
-        codes_found.add((code, role))
+            codes_found.add((code, "unknown"))
     return sorted(codes_found)
 
 
@@ -143,15 +166,17 @@ def find_final_statement_spans(letter_text: str) -> list[tuple[int, int]]:
     ]
 
 
-def find_importer_proposal_spans(letter_text: str) -> list[tuple[int, int]]:
-    """Return the (start, end) text positions of sentences where the importer suggests a code."""
+def find_sentence_spans(
+    letter_text: str, phrase_regex: re.Pattern
+) -> list[tuple[int, int]]:
+    """Return the (start, end) text positions of sentences containing the phrase."""
     spans = []
     search_from = 0
     for sentence in SENTENCE_BREAK_REGEX.split(letter_text):
         start = letter_text.index(sentence, search_from)
         end = start + len(sentence)
         search_from = end
-        if IMPORTER_PROPOSAL_REGEX.search(sentence):
+        if phrase_regex.search(sentence):
             spans.append((start, end))
     return spans
 
