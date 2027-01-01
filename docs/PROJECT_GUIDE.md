@@ -35,7 +35,7 @@ A person approves every verdict.
 | Component | Status |
 |---|---|
 | Rulings pipeline (`src/dutycheck/rulings.py`) | Built |
-| Test set (`src/dutycheck/test_set.py`) | Built, under review |
+| Test set (`src/dutycheck/test_set.py`) | Built |
 | Tariff schedule and duty rates pipelines | Planned |
 | Search baseline | Planned |
 | Agent loop, verification, API and demo | Planned |
