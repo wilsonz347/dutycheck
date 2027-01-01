@@ -6,10 +6,14 @@ import pytest
 
 from dutycheck.test_set import (
     apply_description_edits,
+    check_group_limits,
     clean_description,
+    describe_changes,
+    fingerprint,
     format_code,
     label_case,
     sample_group,
+    select_frozen_cases,
 )
 
 # Real description (NY ruling for an electric motorcycle) with a leaking last sentence.
@@ -101,3 +105,83 @@ def test_sample_group_is_repeatable_and_order_independent():
     first = sample_group(cases, seed=7, max_per_chapter=12)
     second = sample_group(list(reversed(cases)), seed=7, max_per_chapter=12)
     assert [c["ruling_id"] for c in first] == [c["ruling_id"] for c in second]
+
+
+# --- Freezing the test set --------------------------------------------------
+
+
+def make_full_cases(ruling_ids: list[str], group: str = "agree") -> list[dict]:
+    return [
+        {
+            "ruling_id": ruling_id,
+            "chapter": ruling_id[:2],
+            "date": "2024-01-01",
+            "cleaned_description": f"product {ruling_id}",
+            "proposed_code": "8302.49.6055",
+            "final_code": "8302.49.6055",
+            "group": group,
+        }
+        for ruling_id in ruling_ids
+    ]
+
+
+def test_frozen_cases_survive_a_change_in_candidates():
+    # Simulates an extraction-rule change that removes one non-test ruling from
+    # the candidates. Resampling from scratch would reshuffle; frozen selection
+    # must return exactly the listed cases.
+    frozen_ids = ["10-a", "20-b", "30-c"]
+    before = make_full_cases(frozen_ids + ["40-d", "50-e"])
+    after = make_full_cases(frozen_ids + ["50-e"])
+    assert [
+        c["ruling_id"] for c in select_frozen_cases(after, frozen_ids)
+    ] == frozen_ids
+    assert fingerprint(select_frozen_cases(before, frozen_ids)) == fingerprint(
+        select_frozen_cases(after, frozen_ids)
+    )
+
+
+def test_frozen_case_that_no_longer_qualifies_stops():
+    with pytest.raises(SystemExit):
+        select_frozen_cases(make_full_cases(["10-a"]), ["10-a", "20-b"])
+
+
+def test_fingerprint_changes_when_an_answer_changes():
+    cases = make_full_cases(["10-a", "20-b"])
+    changed = [dict(case) for case in cases]
+    changed[0]["group"] = "disagree"
+    assert fingerprint(cases) != fingerprint(changed)
+
+
+def test_refill_keeps_reviewed_cases_and_fills_only_the_gap():
+    cases = make_cases({f"{n:02d}": 5 for n in range(1, 40)})
+    reviewed = sample_group(cases, seed=5, max_per_chapter=12)
+    reviewed_ids = frozenset(c["ruling_id"] for c in reviewed)
+    dropped = reviewed[0]["ruling_id"]
+    # Shrink the candidate pool (as a rule change might), and exclude one case.
+    smaller_pool = [c for c in cases if c["ruling_id"] not in reviewed_ids][
+        :20
+    ] + reviewed
+    refilled = sample_group(
+        smaller_pool,
+        seed=5,
+        max_per_chapter=12,
+        excluded_ids=frozenset({dropped}),
+        keep_ids=reviewed_ids,
+    )
+    refilled_ids = {c["ruling_id"] for c in refilled}
+    assert len(refilled) == 100
+    assert reviewed_ids - refilled_ids == {dropped}
+
+
+def test_describe_changes_names_the_changed_field():
+    reviewed = make_full_cases(["10-a", "20-b"])
+    current = [dict(case) for case in reviewed]
+    current[1]["group"] = "disagree"
+    assert describe_changes(reviewed, current) == ["20-b: group 'agree' -> 'disagree'"]
+
+
+def test_group_over_100_after_a_label_flip_stops():
+    # 100 agree cases kept, plus one kept case that flipped into agree.
+    cases = make_full_cases([f"{n % 90:02d}-{n}" for n in range(101)])
+    with pytest.raises(SystemExit):
+        check_group_limits(cases)
