@@ -201,3 +201,88 @@ def test_importer_claim_is_not_final():
 
 def test_sentence_ending_in_quote_keeps_final():
     assert extract_codes(QUOTE_BEFORE_DECISION) == [("6702.90.6500", "final")]
+
+
+# NY N339867: the importer argues AGAINST the code that Customs then chose.
+NEGATED_PROPOSAL = (
+    "In your request, you suggest that this would not be classified under subheading "
+    "3926.90.2100, Harmonized Tariff Schedule of the United States (HTSUS), as it is "
+    "unlike the other items listed in this subheading, which are generally used for "
+    "personal health care. We disagree and note that the language of this subheading "
+    "does not apply restrictions to use or environment of use."
+)
+
+# NY N349663: a real proposal, then a second sentence arguing against another code.
+PROPOSAL_THEN_NEGATION = (
+    "You proposed classifying the seal carriers in subheading 8708.99.8180, "
+    "Harmonized Tariff Schedule of the United States (HTSUS), as other vehicle parts "
+    "and accessories. You also state that the seal carriers cannot be considered for "
+    "classification in subheading 8708.80, HTSUS, which provides for suspension "
+    "systems and parts, because they are not principal components like 'suspension "
+    "systems' or 'shock absorbers' as stipulated in 8708.80. We disagree."
+)
+
+
+def test_negated_proposal_is_not_proposed():
+    codes = extract_codes(NEGATED_PROPOSAL)
+    assert ("3926.90.2100", "proposed") not in codes
+    assert codes == [("3926.90.2100", "unknown")]
+
+
+def test_negation_only_affects_the_code_argued_against():
+    codes = extract_codes(PROPOSAL_THEN_NEGATION)
+    assert ("8708.99.8180", "proposed") in codes
+    assert ("8708.80", "proposed") not in codes
+
+
+def test_not_in_tariff_text_after_the_code_keeps_the_proposal():
+    # "not put up for retail sale" comes after the code, in the quoted tariff text.
+    assert ("5206.11.0000", "proposed") in extract_codes(HAVE_SUGGESTED)
+
+
+# NY I82872: "should not be classified in X, but rather in Y" - Y is the proposal.
+NEGATION_THEN_BUT_RATHER = (
+    "Because of this, you state that the Puck Cream Pure and Natural should not be "
+    "classified in subheading 0402.99.7000 or 0402.99.9000, HTSUS, but rather should "
+    "be classified in subheading 0402.91.1000 or 0402.91.7000, HTSUS, depending on "
+    "whether it is entered under quota or not."
+)
+
+# NY K87695: "did not apply" is not a negated classification.
+ALTERNATIVE_PROPOSAL = (
+    "In your letter you suggested that if subheading 6911.10.38 did not apply, the "
+    "pepper shaker could be classified in subheading 6911.10.41, HTS, under the "
+    "provision for tableware, kitchenware, other household articles."
+)
+
+# NY N248170: tariff wording "not elsewhere specified" before the proposed code.
+TARIFF_WORDING_WITH_NOT = (
+    "In your letter, you suggest the product be classified in the provision for food "
+    "preparations not elsewhere specified or included…other, subheading 2106.90.9997, "
+    "Harmonized Tariff Schedule of the United States."
+)
+
+
+def test_but_rather_ends_the_negation():
+    codes = extract_codes(NEGATION_THEN_BUT_RATHER)
+    assert ("0402.99.7000", "proposed") not in codes
+    assert ("0402.99.9000", "proposed") not in codes
+    assert ("0402.91.1000", "proposed") in codes
+
+
+def test_not_apply_is_not_a_negated_classification():
+    assert ("6911.10.41", "proposed") in extract_codes(ALTERNATIVE_PROPOSAL)
+
+
+def test_tariff_wording_with_not_keeps_the_proposal():
+    assert ("2106.90.9997", "proposed") in extract_codes(TARIFF_WORDING_WITH_NOT)
+
+
+# NY L85149: Customs rejecting the importer's proposal. The code stays proposed.
+CUSTOMS_REJECTS_PROPOSAL = (
+    "Thus the bag is not classified under subheading 3923.21.0090, HTS, as you suggest."
+)
+
+
+def test_customs_negation_keeps_the_importer_proposal():
+    assert ("3923.21.0090", "proposed") in extract_codes(CUSTOMS_REJECTS_PROPOSAL)
