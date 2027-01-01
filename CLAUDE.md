@@ -28,6 +28,11 @@ didn't write.
   repeat the code, and don't over-document.
 - Use descriptive variable and function names.
 - Each file should make its purpose and main logic clear on its own.
+- `docs/PROJECT_GUIDE.md` explains how DutyCheck works. Update it whenever a major
+  component is built or changes. Focus on the overall system, not every function.
+- Docs follow the same standard as code comments. Write plainly and directly,
+  like a person documenting their own project. No filler, slogans, or
+  self-descriptions like "a plain-English guide" or "a living document".
 
 ## Data rules
 Rulings come from an unofficial Hugging Face copy of Customs' CROSS site
