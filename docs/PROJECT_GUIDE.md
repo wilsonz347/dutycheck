@@ -232,14 +232,49 @@ committed files, keyed by ruling ID, and applied each time the script runs:
   such as Customs' conclusions ("not street legal") or tariff wording. If a phrase
   is no longer found, the script stops instead of skipping it.
 
-Excluded rulings are skipped during sampling rather than removed beforehand, so
-excluding a case swaps in the next one without changing the rest of the sample.
+### Freezing
+
+`eval/test_set_ids.csv` is the official list of test cases. Running the script
+rebuilds the files for exactly those cases; it doesn't sample again. This matters
+because any change to the extraction rules changes which rulings are candidates,
+and sampling again would then pick a different set than the one reviewed.
+
+Two checks stop the script instead of letting the test set change silently:
+
+- **A listed case no longer qualifies**, for example because a rule change means
+  its proposal is no longer recognised. The script names the rulings.
+- **A case's input or answer changed.** `eval/test_set_fingerprint.txt` holds a
+  SHA-256 of every case's description, codes and label. It is one value for the
+  whole set, so it reveals nothing about any case, but any change gives a
+  different value. The script then lists each changed field (for example
+  `group 'agree' -> 'disagree'`) and writes the rebuilt cases to
+  `data/test_set/audit_changed.csv`, leaving the reviewed `audit.csv` as it was
+  for comparison.
+
+To replace cases on purpose, add them to `eval/excluded_rulings.csv` and run with
+`--refill`. It keeps every listed case that still qualifies and fills only the
+gaps, taking the next cases in the seeded order. It prints every added, removed
+and changed case, which need manual review before the change is committed. It
+stops if a kept case changed group and pushed a group over 100 or a chapter over
+its cap.
+
+Changes are compared with `data/test_set/audit.csv`, the last version built on
+this machine. It isn't in git, so on a fresh clone there is nothing to compare
+with and the script says the changes are unknown. `--refill` overwrites
+`audit.csv`, so its printed list is the only record of what changed: read it
+before committing.
+
+| Command | What it does |
+|---|---|
+| `uv run python -m dutycheck.test_set` | Rebuild the frozen test set, or stop if it changed |
+| `uv run python -m dutycheck.test_set --refill` | Replace excluded or no-longer-qualifying cases, keep the rest |
 
 ### Output files
 
 | File | Contents | Committed |
 |---|---|---|
 | `eval/test_set_ids.csv` | ruling IDs only | Yes |
+| `eval/test_set_fingerprint.txt` | SHA-256 of all inputs and answers | Yes |
 | `data/test_set/inputs.csv` | what the agent sees: case ID, date, cleaned description, proposed code | No |
 | `data/test_set/answer_key.csv` | case ID, ruling ID, group, proposed and final code | No |
 | `data/test_set/audit.csv` | everything above plus the source sentences, for manual review | No |
@@ -268,7 +303,10 @@ built from the rulings dataset, so they also stay out of git.
 
 `tests/test_test_set.py` checks that description cleaning removes a leaking
 sentence and stray codes, and that sampling respects the chapter cap and gives the
-same result for the same seed.
+same result for the same seed. It also checks the freeze: the listed cases survive
+a change in the candidates (as after a rule change), a case that no longer
+qualifies stops the run, a changed label changes the fingerprint and is named,
+refilling replaces only the gap, and a group over 100 stops the run.
 
 ## 6. Planned components
 

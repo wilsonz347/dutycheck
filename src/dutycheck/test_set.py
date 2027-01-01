@@ -29,9 +29,19 @@ The chosen ruling IDs (and nothing else) are written to eval/test_set_ids.csv,
 which is committed so everyone tests on the same cases. The agree/disagree
 labels stay out of git, so the agent can't come across them.
 
-Run it with: uv run python -m dutycheck.test_set
+The test set is frozen: eval/test_set_ids.csv is the official list of cases.
+  uv run python -m dutycheck.test_set
+      Rebuilds the files for exactly the listed cases. It stops if a listed case
+      no longer qualifies, or if any case's input or answer changed (checked
+      against eval/test_set_fingerprint.txt). A change to the extraction rules
+      therefore can't quietly change the reviewed test set.
+  uv run python -m dutycheck.test_set --refill
+      Keeps every listed case that still qualifies and isn't excluded, and fills
+      the gaps from the seeded order. Use it after adding to excluded_rulings.csv.
+      New cases need manual review before the change is committed.
 """
 
+import argparse
 import csv
 import hashlib
 import random
@@ -60,10 +70,29 @@ EARLIEST_DATE = "2022-01-01"
 MIN_DESCRIPTION_LENGTH = 40
 
 OUTPUT_DIR = DATA_DIR / "test_set"
+INPUTS_FILE = OUTPUT_DIR / "inputs.csv"
+ANSWER_KEY_FILE = OUTPUT_DIR / "answer_key.csv"
+AUDIT_FILE = OUTPUT_DIR / "audit.csv"
+# Written only when a rebuild finds changes, for comparison with audit.csv.
+CHANGED_AUDIT_FILE = OUTPUT_DIR / "audit_changed.csv"
+AUDIT_COLUMNS = [
+    "case_id",
+    "ruling_id",
+    "date",
+    "group",
+    "chapter",
+    "proposed_code",
+    "final_code",
+    "proposal_sentence",
+    "final_sentence",
+    "original_description",
+    "cleaned_description",
+]
 EVAL_DIR = Path(__file__).resolve().parents[2] / "eval"
 IDS_FILE = EVAL_DIR / "test_set_ids.csv"
 EXCLUDED_FILE = EVAL_DIR / "excluded_rulings.csv"
 EDITS_FILE = EVAL_DIR / "description_edits.csv"
+FINGERPRINT_FILE = EVAL_DIR / "test_set_fingerprint.txt"
 
 # Words that point at the classification itself rather than the product, e.g.
 # "It is not classified as a bicycle", "falls under heading 8711", or
@@ -149,8 +178,12 @@ def sample_group(
     seed: int,
     max_per_chapter: int,
     excluded_ids: frozenset[str] = frozenset(),
+    keep_ids: frozenset[str] = frozenset(),
 ) -> list[dict]:
     """Shuffle the candidates and take them in order, skipping full chapters.
+
+    Cases in keep_ids (already-reviewed cases) are taken first, so refilling
+    only adds cases for the gaps and never replaces a reviewed one.
 
     Candidates are sorted by ruling ID first, so the result depends only on the
     seed and the data, not on the order the database returned them in.
@@ -158,20 +191,105 @@ def sample_group(
     in_random_order = sorted(candidates, key=lambda case: case["ruling_id"])
     random.Random(seed).shuffle(in_random_order)
 
+    kept = [
+        case
+        for case in in_random_order
+        if case["ruling_id"] in keep_ids and case["ruling_id"] not in excluded_ids
+    ]
+    chosen = list(kept)
+    per_chapter = Counter(case["chapter"] for case in kept)
+
     # Excluded rulings are skipped here rather than removed before shuffling.
     # Removing them first would change the shuffle and replace the whole sample,
     # instead of just swapping in the next case for each exclusion.
-    chosen = []
-    per_chapter = Counter()
     for case in in_random_order:
-        if case["ruling_id"] in excluded_ids:
+        if len(chosen) >= CASES_PER_GROUP:
+            break
+        if case["ruling_id"] in excluded_ids or case["ruling_id"] in keep_ids:
             continue
         if per_chapter[case["chapter"]] < max_per_chapter:
             chosen.append(case)
             per_chapter[case["chapter"]] += 1
-        if len(chosen) == CASES_PER_GROUP:
-            break
     return chosen
+
+
+def select_frozen_cases(candidates: list[dict], frozen_ids: list[str]) -> list[dict]:
+    """Return exactly the listed cases. Stops if any no longer qualifies.
+
+    A listed case can stop qualifying when the extraction rules change, for
+    example if its proposal is no longer recognised. Dropping it silently would
+    change the reviewed test set, so we stop and say which ones.
+    """
+    by_id = {case["ruling_id"]: case for case in candidates}
+    missing = [ruling_id for ruling_id in frozen_ids if ruling_id not in by_id]
+    if missing:
+        raise SystemExit(
+            f"These test-set rulings no longer qualify: {missing}. Check why, add "
+            "them to eval/excluded_rulings.csv if they should go, then run with --refill."
+        )
+    return [by_id[ruling_id] for ruling_id in frozen_ids]
+
+
+# The parts of a case that the agent sees or is graded on.
+FINGERPRINT_FIELDS = (
+    "date",
+    "cleaned_description",
+    "proposed_code",
+    "final_code",
+    "group",
+)
+
+
+def fingerprint(cases: list[dict]) -> str:
+    """A SHA-256 of every case's input and answer, in ruling ID order.
+
+    Committed instead of the answers themselves: it is one value for the whole
+    set, so it reveals nothing about any case, but any change to a description,
+    code or label gives a different value.
+    """
+    lines = sorted(
+        "|".join([case["ruling_id"]] + [case[field] for field in FINGERPRINT_FIELDS])
+        for case in cases
+    )
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
+
+
+def describe_changes(reviewed: list[dict], current: list[dict]) -> list[str]:
+    """List how each case differs from the reviewed version, one line per change.
+
+    reviewed is the last audit file written (in data/test_set/), which is what
+    was checked by hand. Cases that are new or gone are reported elsewhere.
+    """
+    reviewed_by_id = {case["ruling_id"]: case for case in reviewed}
+    changes = []
+    for case in sorted(current, key=lambda c: c["ruling_id"]):
+        before = reviewed_by_id.get(case["ruling_id"])
+        if before is None:
+            continue
+        for field in FINGERPRINT_FIELDS:
+            if before[field] != case[field]:
+                changes.append(
+                    f"{case['ruling_id']}: {field} {before[field]!r} -> {case[field]!r}"
+                )
+    return changes
+
+
+def check_group_limits(cases: list[dict]) -> None:
+    """Stop if a group has more than 100 cases or a chapter is over its cap.
+
+    This can only happen when reviewed cases are kept but changed group, for
+    example if a rule change turns an agree case into a disagree case.
+    """
+    for group, max_per_chapter in MAX_PER_CHAPTER.items():
+        in_group = [case for case in cases if case["group"] == group]
+        per_chapter = Counter(case["chapter"] for case in in_group)
+        over_cap = {ch: n for ch, n in per_chapter.items() if n > max_per_chapter}
+        if len(in_group) > CASES_PER_GROUP or over_cap:
+            raise SystemExit(
+                f"The {group} group has {len(in_group)} cases (limit {CASES_PER_GROUP}); "
+                f"chapters over the cap: {over_cap or 'none'}. Some kept cases probably "
+                "changed group. Review them and exclude any that should go."
+            )
 
 
 def find_proposal_sentence(letter_text: str, code: str) -> str:
@@ -272,7 +390,55 @@ def write_csv(path: Path, rows: list[dict], columns: list[str]) -> None:
         writer.writerows(rows)
 
 
+def assign_case_ids(cases: list[dict]) -> None:
+    """Give each case its stable ID and sort by it, which mixes the two groups."""
+    for case in cases:
+        case["case_id"] = case_id_for(case["ruling_id"])
+    cases.sort(key=lambda case: case["case_id"])
+    # Two rulings sharing a short ID would merge rows in the answer key.
+    if len({case["case_id"] for case in cases}) != len(cases):
+        raise SystemExit("Two cases got the same case ID. Use a longer ID.")
+
+
+def report_refill(
+    frozen_ids: list[str], reviewed: list[dict], chosen: list[dict]
+) -> None:
+    """Print everything a refill changed, so it can be reviewed before committing."""
+    chosen_ids = {case["ruling_id"] for case in chosen}
+    added = sorted(chosen_ids - set(frozen_ids))
+    removed = sorted(set(frozen_ids) - chosen_ids)
+    changes = describe_changes(reviewed, chosen)
+    # Without a local audit.csv (e.g. on a fresh clone) there is nothing to compare
+    # with, so say so rather than reporting zero changes.
+    changed = f"changed {len(changes)} fields" if reviewed else "changes unknown"
+    print(f"Added {len(added)} cases, removed {len(removed)}, {changed}.")
+    if frozen_ids and not reviewed:
+        print("  No reviewed audit.csv on this machine to compare kept cases with.")
+    for ruling_id in added:
+        print(f"  added:   {case_id_for(ruling_id)}  {ruling_id}")
+    for ruling_id in removed:
+        print(f"  removed: {ruling_id}")
+    for line in changes:
+        print(f"  changed: {line}")
+    if added or changes:
+        print("Review these in data/test_set/audit.csv before committing.")
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Build the DutyCheck test set.")
+    parser.add_argument(
+        "--refill",
+        action="store_true",
+        help=(
+            "Replace excluded or no-longer-qualifying cases, keeping all others, "
+            "and accept any changes to kept cases. Prints everything that changed."
+        ),
+    )
+    refill = parser.parse_args().refill
+    frozen_ids = (
+        [row["ruling_id"] for row in read_csv(IDS_FILE)] if IDS_FILE.exists() else []
+    )
+
     edits = read_csv(EDITS_FILE)
     excluded_ids = frozenset(row["ruling_id"] for row in read_csv(EXCLUDED_FILE))
 
@@ -288,49 +454,63 @@ def main() -> None:
             f"Description edits for rulings that aren't candidates: {unused_edits}"
         )
 
-    chosen = []
-    for group in ("agree", "disagree"):
-        group_candidates = [c for c in candidates if c["group"] == group]
-        chosen += sample_group(
-            group_candidates, RANDOM_SEED, MAX_PER_CHAPTER[group], excluded_ids
+    # The last audit file written is the version that was reviewed by hand.
+    reviewed = read_csv(AUDIT_FILE) if AUDIT_FILE.exists() else []
+
+    sampling = refill or not frozen_ids
+    if sampling:
+        chosen = []
+        for group in ("agree", "disagree"):
+            group_candidates = [c for c in candidates if c["group"] == group]
+            chosen += sample_group(
+                group_candidates,
+                RANDOM_SEED,
+                MAX_PER_CHAPTER[group],
+                excluded_ids,
+                keep_ids=frozenset(frozen_ids),
+            )
+        check_group_limits(chosen)
+    else:
+        chosen = select_frozen_cases(candidates, frozen_ids)
+        if not FINGERPRINT_FILE.exists():
+            raise SystemExit(
+                f"{FINGERPRINT_FILE} is missing. Run with --refill to create it."
+            )
+
+    assign_case_ids(chosen)
+
+    if not sampling and fingerprint(chosen) != FINGERPRINT_FILE.read_text().strip():
+        # Write the rebuilt cases to a separate file so they can be compared with
+        # the reviewed audit.csv, which is left untouched.
+        write_csv(CHANGED_AUDIT_FILE, chosen, AUDIT_COLUMNS)
+        changes = describe_changes(reviewed, chosen)
+        listed = (
+            "\n".join(f"  {line}" for line in changes)
+            or "  (no reviewed audit.csv to compare with)"
+        )
+        raise SystemExit(
+            "The test set changed since it was reviewed, probably because the "
+            f"extraction rules changed:\n{listed}\n"
+            f"The rebuilt cases are in {CHANGED_AUDIT_FILE}. If the changes are "
+            "correct, accept them with --refill."
         )
 
-    # Sorting by the random-looking case ID mixes the two groups in every file.
-    for case in chosen:
-        case["case_id"] = case_id_for(case["ruling_id"])
-    chosen.sort(key=lambda case: case["case_id"])
-    # Two rulings sharing a short ID would merge rows in the answer key.
-    if len({case["case_id"] for case in chosen}) != len(chosen):
-        raise SystemExit("Two cases got the same case ID. Use a longer ID.")
-
     write_csv(
-        OUTPUT_DIR / "inputs.csv",
-        chosen,
-        ["case_id", "date", "cleaned_description", "proposed_code"],
+        INPUTS_FILE, chosen, ["case_id", "date", "cleaned_description", "proposed_code"]
     )
     write_csv(
-        OUTPUT_DIR / "answer_key.csv",
+        ANSWER_KEY_FILE,
         chosen,
         ["case_id", "ruling_id", "group", "proposed_code", "final_code", "chapter"],
     )
-    write_csv(
-        OUTPUT_DIR / "audit.csv",
-        chosen,
-        [
-            "case_id",
-            "ruling_id",
-            "date",
-            "group",
-            "chapter",
-            "proposed_code",
-            "final_code",
-            "proposal_sentence",
-            "final_sentence",
-            "original_description",
-            "cleaned_description",
-        ],
-    )
-    write_csv(IDS_FILE, sorted(chosen, key=lambda c: c["ruling_id"]), ["ruling_id"])
+    write_csv(AUDIT_FILE, chosen, AUDIT_COLUMNS)
+    # A comparison file left over from an earlier mismatch is out of date now.
+    CHANGED_AUDIT_FILE.unlink(missing_ok=True)
+
+    if sampling:
+        write_csv(IDS_FILE, sorted(chosen, key=lambda c: c["ruling_id"]), ["ruling_id"])
+        FINGERPRINT_FILE.write_text(fingerprint(chosen) + "\n")
+        report_refill(frozen_ids, reviewed, chosen)
 
     available = Counter(c["group"] for c in candidates)
     picked = Counter(c["group"] for c in chosen)
