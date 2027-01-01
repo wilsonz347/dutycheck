@@ -20,6 +20,15 @@ escalate. A person approves every decision. See README.md for roadmap.
 - Test: `uv run pytest`
 - Lint: `uv run ruff check .` / format: `uv run ruff format .`
 
+## Code readability
+Readability is a priority. Write for a data science student reviewing code they
+didn't write.
+- Comments and docstrings in plain, straightforward English. No unnecessary jargon.
+- Explain important decisions and why they were made. Skip comments that just
+  repeat the code, and don't over-document.
+- Use descriptive variable and function names.
+- Each file should make its purpose and main logic clear on its own.
+
 ## Data rules
 Rulings come from an unofficial Hugging Face copy of Customs' CROSS site
 (`orlandowhite/hts-cross-rulings`). CROSS blocks scripted downloads.
