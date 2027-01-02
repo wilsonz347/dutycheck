@@ -4,7 +4,7 @@ import duckdb
 import pytest
 
 from dutycheck.baseline import build_index, majority_code, search
-from dutycheck.evaluate import evaluate, verdict
+from dutycheck.evaluate import evaluate, schedule_check, still_in_schedule, verdict
 
 CORPUS = [
     ("NY A1", "2019-05-01", "4203.29.0000", "Leather ski gloves with insulated lining"),
@@ -143,3 +143,50 @@ def test_missing_predictions_stop_evaluation():
     ]
     with pytest.raises(SystemExit):
         evaluate([], answers)
+
+
+def test_still_in_schedule_keeps_only_existing_answers():
+    answers = [
+        {
+            "case_id": "c1",
+            "group": "agree",
+            "proposed_code": "3824.99.3900",
+            "final_code": "3824.99.3900",
+        },
+        {
+            "case_id": "c2",
+            "group": "agree",
+            "proposed_code": "9503.00.0073",
+            "final_code": "9503.00.0073",
+        },
+    ]
+    # 3824.99.3900 was split into 3824.99.39.10 and .90 in the 2027 schedule.
+    codes = {"3824993910", "3824993990", "9503000073"}
+    assert [a["case_id"] for a in still_in_schedule(answers, codes)] == ["c2"]
+
+
+def test_schedule_check_counts_each_category():
+    answers = [
+        {
+            "case_id": "c1",
+            "group": "agree",
+            "proposed_code": "3824.99.3900",
+            "final_code": "3824.99.3900",
+        },
+        {
+            "case_id": "c2",
+            "group": "agree",
+            "proposed_code": "9503.00.0073",
+            "final_code": "9503.00.0073",
+        },
+        {
+            "case_id": "c3",
+            "group": "disagree",
+            "proposed_code": "1111.11.1111",
+            "final_code": "2106.90.9898",
+        },
+    ]
+    report = schedule_check(answers, {"3824993910", "9503000073", "2106909971"})
+    assert "| Customs' answers | agree | 1 | 1 | 0 |" in report
+    assert "| Customs' answers | disagree | 0 | 0 | 1 |" in report
+    assert "| Proposals | disagree | 0 | 0 | 1 |" in report

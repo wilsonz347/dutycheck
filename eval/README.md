@@ -9,7 +9,7 @@ come across them. See section 5 of [docs/PROJECT_GUIDE.md](../docs/PROJECT_GUIDE
 | `test_set_fingerprint.txt` | A SHA-256 of every case's inputs and answers. The build stops if it no longer matches, so the test set can't change without notice. |
 | `excluded_rulings.csv` | Rulings left out after manual review, with the reason for each. |
 | `description_edits.csv` | Phrases removed from product descriptions because they hinted at the answer. |
-| `results/` | Summary scores for each method (e.g. `bm25_baseline.md`), by group only. Per-case predictions stay in `data/`, since they reveal answers. |
+| `results/` | Summary scores for each method (e.g. `bm25_baseline.md`), by group only, on all 200 cases and on the 177 whose answer still exists in the 2027 schedule. Also `test_set_hts_2027_basic_check.md`, counting which test codes still exist. Per-case predictions stay in `data/`, since they reveal answers. |
 
 ## The test set is frozen
 
