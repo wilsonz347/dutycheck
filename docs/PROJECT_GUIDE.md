@@ -19,9 +19,10 @@ compare them with past U.S. Customs rulings, and recommend one of four verdicts:
 A person will approve every verdict.
 
 **What exists today** is the data preparation (the rulings database and a
-reviewed test set) and a keyword-search baseline that sets the score the agent
-must beat. The agent and the tariff data are not built yet. Sections 4 to 6
-describe what is built; section 7 lists what is planned.
+reviewed test set), plus two search methods that set the score the agent must
+beat: keyword search (BM25) and embedding search. The agent and the tariff data
+are not built yet. Sections 4 to 7 describe what is built; section 8 lists what
+is planned.
 
 ## 2. Overview
 
@@ -43,6 +44,7 @@ describe what is built; section 7 lists what is planned.
 | Test set (`src/dutycheck/test_set.py`) | Built |
 | Tariff schedule and duty rates pipelines | Planned |
 | Search baseline and scoring (`baseline.py`, `evaluate.py`) | Built |
+| Embedding search (`embedding_search.py`) | Built |
 | Agent loop, verification, API and demo | Planned |
 
 ## 3. Background
@@ -419,10 +421,94 @@ nothing is filtered, that only strictly earlier rulings are returned, that later
 rulings don't change scores, the majority vote's tie-breaking, and the metrics
 on a small worked example.
 
-## 7. Planned components
+## 7. Embedding search (`embedding_search.py`)
 
-- **Embedding search.** Compare semantic search with BM25 on the same test set
-  and evaluation rules.
+### Purpose
+
+The same experiment as the BM25 baseline, with semantic search instead of
+keyword search, to see whether matching by meaning finds better evidence.
+
+Run after the test set is built, with the Ollama app open:
+
+```
+uv run python -m dutycheck.embedding_search
+uv run python -m dutycheck.evaluate data/embedding/qwen3-embedding-0.6b_predictions.csv \
+    --name "Embedding search (qwen3-embedding:0.6b)" \
+    --output eval/results/embedding_qwen3-embedding-0.6b.md
+```
+
+### How it works
+
+An embedding model turns each description into a list of 1,024 numbers that
+captures its meaning. Descriptions about similar products get similar lists,
+even when they use different words ("sofa" and "couch"). Similarity is measured
+with cosine similarity: 1 means the same meaning, around 0 means unrelated.
+
+- **Model:** `qwen3-embedding:0.6b` (639 MB), run locally through Ollama, so no
+  data leaves the machine. Its name is set in `pyproject.toml` under
+  `[tool.dutycheck]`, so a different model can be tried without changing code.
+- **Queries and documents differ slightly.** Qwen3 embedding models expect a
+  short task instruction before the query ("retrieve U.S. Customs rulings for
+  the most similar products"). Past rulings are embedded as plain text.
+- **Embeddings are saved** in `data/embeddings.duckdb`, keyed by model and by a
+  hash of the description. Embedding the whole corpus takes about 20-30 minutes
+  the first time. After that only new or changed descriptions are embedded.
+
+### What stays the same as BM25
+
+For a fair comparison, everything except the search method is shared:
+
+- The corpus is built by the same function (`baseline.build_corpus`), so it has
+  the same rulings, the same cleaning, and no test rulings.
+- Only rulings dated strictly before a case can be retrieved.
+- Ties go to the more recent ruling, then the ruling ID.
+- The same top-1 prediction, top-5 vote, and `evaluate.py` metrics.
+
+The time rule is simpler here than for BM25: each ruling's embedding depends
+only on its own text, so there are no corpus-wide statistics that later rulings
+could affect.
+
+### Results
+
+See `eval/results/embedding_qwen3-embedding-0.6b.md`. Embedding search did worse
+than BM25 on the same 200 cases:
+
+| Metric | BM25 | Embeddings |
+|---|---:|---:|
+| Correct code (top-1) | 27.0% | 21.0% |
+| Correct code in top 5 (hit@5) | 43.5% | 36.0% |
+| Balanced verdict accuracy | 58.0% | 55.0% |
+
+The gap is unlikely to be chance. Comparing case by case, BM25 alone found the
+right top-1 code in 18 cases and embeddings alone in 6 (sign test p = 0.02); for
+hit@5 it was 30 against 15 (p = 0.04).
+
+Why: embeddings match the general kind of product, but tariff codes often turn
+on specific details. For example, a woven top and a knit top are in different
+chapters (62 and 61). BM25 matches the exact word "woven"; the embedding treats
+two viscose tops as close. Some BM25 wins are luck, though: a shared phrase like
+"100% polyester woven fabric" can pull in an unrelated product with the right
+code.
+
+The two methods find different rulings: they agree on the top-1 ruling in only
+40 of 200 cases, and the right code is in the top 5 of at least one of them in
+102 cases (51%), more than either alone. Combining them is a possible next step.
+
+### Caveat
+
+The embedding model was trained on large amounts of public web text, which may
+include some published Customs rulings. BM25 learns nothing in advance, so this
+could flatter the embedding results slightly. It can't be fully ruled out.
+
+### Tests
+
+`tests/test_embedding_search.py` checks the strict date rule, tie-breaking,
+ranking, that saved embeddings are reused and changed descriptions are embedded
+again, and the Ollama request (against a fake server, so the tests don't need
+Ollama running).
+
+## 8. Planned components
+
 - **Tariff schedule and duty rates.** Load the official code list and yearly duty
   rates from USITC, and check the test set's answers against the 2027 schedule.
 - **Agent loop.** Search the rulings, send 3 to 5 short passages to the local
