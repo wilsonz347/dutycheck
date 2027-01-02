@@ -26,17 +26,21 @@ built; section 9 lists what is planned.
 
 ## 2. Overview
 
+```mermaid
+flowchart LR
+  A["Customs rulings<br/>(public copy)"] --> D[("Local database<br/>DuckDB")]
+  B["2027 tariff schedule<br/>(USITC)"] --> D
+  D --> T["Frozen test set"]
+  D --> S["Search<br/>(BM25, embeddings)"]
+  T -- "inputs only" --> S
+  S --> E["Scoring<br/>evaluate.py"]
+  T -- "answer key" --> E
+  D -.-> G["Agent<br/>(planned)"]
+  G -.-> P["Person approves"]
 ```
-  Data sources                Database (DuckDB)           Agent (planned)
-  ────────────                ─────────────────           ───────────────
-  Customs rulings  ──────▶  rulings, ruling_codes  ──┐
-  Tariff schedule  ──────▶  hts_lines (codes and   ──┼──▶  will search rulings,
-  (USITC, 2027)             general duty rates)      │     check codes and rates,
-                                                     │     return a verdict
-                            Test set (eval/)         │        │
-                            measures the agent ──────┘        ▼
-                                                       person approves
-```
+
+The answer key only ever flows into scoring. Search, and later the agent, see
+only the product description, the date and the proposed code.
 
 | Component | Status |
 |---|---|
@@ -90,6 +94,15 @@ pipeline handles them:
 | No stated license | Downloaded by the script, never committed to git |
 
 ### Steps
+
+```mermaid
+flowchart LR
+  F["Download<br/>rulings file"] --> C{"Checksum<br/>matches?"}
+  C -- no --> X["Stop"]
+  C -- yes --> L["Load letters<br/>(rulings table)"]
+  L --> R["Find codes in each letter<br/>and label their role<br/>(ruling_codes table)"]
+  R --> M["Mark rulings with<br/>one clear answer<br/>(test_eligible)"]
+```
 
 1. **Download and verify.** Downloads the file into `data/` and checks its SHA-256
    checksum. If it doesn't match the expected value, the script stops.
@@ -254,6 +267,20 @@ rebuilds the files for exactly those cases; it doesn't sample again. This matter
 because any change to the extraction rules changes which rulings are candidates,
 and sampling again would then pick a different set than the one reviewed.
 
+```mermaid
+flowchart TD
+  Start["Run test_set"] --> Mode{"--refill?"}
+  Mode -- "no (normal run)" --> Load["Rebuild exactly the<br/>listed cases"]
+  Load --> Q{"Every listed case<br/>still qualifies?"}
+  Q -- no --> Stop1["Stop and name them"]
+  Q -- yes --> F{"Fingerprint<br/>matches?"}
+  F -- no --> Stop2["Stop, list what changed,<br/>write audit_changed.csv"]
+  F -- yes --> W["Write the files<br/>(identical to before)"]
+  Mode -- yes --> K["Keep every listed case<br/>that still qualifies"]
+  K --> Fill["Fill the gaps in<br/>seeded order"]
+  Fill --> Rep["Print every added, removed<br/>or changed case for review"]
+```
+
 Two checks stop the script instead of letting the test set change silently:
 
 - **A listed case no longer qualifies**, for example because a rule change means
@@ -400,20 +427,27 @@ cases separately:
 
 ### Results
 
-See `eval/results/bm25_baseline.md`. Balanced verdict accuracy is 58%. The high
-verdict accuracy on disagree cases mostly comes from the 10-digit rule: any
-mismatch counts as "disagree", even when the predicted code is also wrong.
-The correct-code rate and hit@5 are better measures of what search finds.
+Full tables are in `eval/results/bm25_baseline.md`. The headline:
 
-Things that slightly affect the numbers:
+| | BM25 |
+|---|---:|
+| Right code as the top result | about 1 in 4 |
+| Right code somewhere in the top 5 | about 4 in 10 |
+| Balanced verdict accuracy | 58% (50% is the "always the same verdict" level) |
 
-- **8-digit corpus codes.** 778 corpus rulings have an 8-digit final code. Under
-  the 10-digit rule these can never match, so they push verdicts slightly toward
-  "disagree" (they were the top-1 result in 4 cases).
+Disagree cases look easy: any wrong code counts as "disagree", even when the
+predicted code is also wrong. So the correct-code rate and the top-5 rate are
+the better measures of what search actually finds.
+
+Small things that nudge the numbers, none of which changes the picture:
+
+- **8-digit corpus codes.** A few hundred corpus rulings have only an 8-digit
+  final code. Under the 10-digit rule these can never match, so they push
+  verdicts slightly toward "disagree".
 - **Excluded near-duplicates.** Rulings excluded from the test set as
-  near-duplicates stay in the corpus. They can be retrieved when they are dated
-  earlier, which is fair under the time rule but flatters the baseline a little
-  (3 of the 1,000 results).
+  near-duplicates stay in the corpus and can be retrieved when dated earlier.
+  That's fair under the time rule, and rerunning without them left every top
+  result the same.
 - **Manual edits.** The automatic description cleaning is identical for the
   corpus and the test inputs. The manual edits in `eval/description_edits.csv`
   apply only to test inputs, since they were made while reviewing those cases.
@@ -474,19 +508,17 @@ could affect.
 
 ### Results
 
-See `eval/results/embedding_qwen3-embedding-0.6b.md`. Embedding search did worse
-than BM25 on the same 200 cases:
+Embedding search did worse than BM25 on the same cases (full tables in
+`eval/results/embedding_qwen3-embedding-0.6b.md`):
 
-| Metric | BM25 | Embeddings |
+| | BM25 | Embeddings |
 |---|---:|---:|
-| Correct code (top-1) | 27.0% | 21.0% |
-| Correct code in top 5 (hit@5) | 43.5% | 36.0% |
-| Balanced verdict accuracy | 58.0% | 55.0% |
+| Right code as the top result | 27% | 21% |
+| Right code in the top 5 | 44% | 36% |
 
-The gap is unlikely to be chance. Comparing case by case, BM25 alone found the
-right top-1 code in 18 cases and embeddings alone in 6; for hit@5 it was 30
-against 15. A sign test asks how likely a split that uneven would be if the two
-methods were equally good: p = 0.02 and 0.04, so chance is unlikely.
+The gap is unlikely to be chance: on cases where only one method got it right,
+BM25 won about three times as often (a sign test puts the chance of a split that
+uneven, if both were equally good, at about 2%).
 
 Why: embeddings match the general kind of product, but tariff codes often turn
 on specific details. For example, a woven top and a knit top are in different
@@ -495,9 +527,9 @@ two viscose tops as close. Some BM25 wins are luck, though: a shared phrase like
 "100% polyester woven fabric" can pull in an unrelated product with the right
 code.
 
-The two methods find different rulings: they agree on the top-1 ruling in only
-40 of 200 cases, and the right code is in the top 5 of at least one of them in
-102 cases (51%), more than either alone. Combining them is a possible next step.
+The two methods often find different rulings. Together, the right code is in
+the top 5 of at least one of them for about half the cases, more than either
+alone, so combining them is a possible next step.
 
 ### Caveat
 
@@ -549,6 +581,14 @@ One row per line of the schedule in `hts_lines`, in published order:
 | `applicable_rate_text` | The rate that applies to the code (see below). |
 | `rate_kind`, `ad_valorem_percent` | The rate as a number, only where that is certain. "Ad valorem" means a percentage of the goods' value. |
 
+```mermaid
+flowchart TD
+  H["6211 · Track suits, ski-suits and swimwear; other garments"] --> S["6211.43 · Of man-made fibers"]
+  S --> R["6211.43.05 · Recreational performance outerwear<br/>general rate: 16%"]
+  R --> N["(no code) · Coveralls, jumpsuits and similar apparel"]
+  N --> C["6211.43.05.07 · Other, insulated for cold weather<br/>takes its rate from 6211.43.05"]
+```
+
 The hierarchy comes from indentation: a line belongs under the nearest earlier
 line with a smaller indent.
 
@@ -585,11 +625,11 @@ deliberately left out:
 ### Test answers in the 2027 schedule
 
 The test answers are the codes Customs gave at the time, and they stay frozen.
-177 of the 200 still exist as exact 10-digit codes in 2027. Of the other 23, 22
-were split or renumbered in the last two digits (for example, `3824.99.3900` is
-now `3824.99.39.10` and `.90`), and 1 no longer exists even at 8 digits. See
-`eval/results/test_set_hts_2027_basic_check.md`. `evaluate.py` therefore reports
-every result twice: on all 200 cases, and on those 177. Create the summary with
+Most (177 of 200) still exist exactly in 2027. Nearly all the others were split
+or renumbered in their last two digits; for example, `3824.99.3900` is now
+`3824.99.39.10` and `.90`. The counts are in
+`eval/results/test_set_hts_2027_basic_check.md`. `evaluate.py` reports every
+result twice: on all 200 cases, and on the 177 that still exist. Create the summary with
 `uv run python -m dutycheck.evaluate --check-schedule`.
 
 ### Tests
