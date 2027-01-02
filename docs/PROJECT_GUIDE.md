@@ -137,8 +137,9 @@ Special cases:
   a semicolon: in "should not be classified in X, but rather in Y", Y is the
   proposal.
 - **Revocations.** Letters that revoke an earlier ruling quote it, including its
-  old "will be" sentence. In those letters, only statements after the HOLDING
-  section, where the new decision appears, count as final.
+  old "will be" sentence. In letters that say REVOKED or MODIFIED (in capitals),
+  only "will be" statements after the last HOLDING heading, where the new
+  decision appears, count as final.
 
 ### Test-eligible rulings
 
@@ -156,7 +157,7 @@ evidence.
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `rulings` | ruling letter | `ruling_id`, `date`, `short_product_description`, `original_ruling_text`, `safe_to_cite`, `test_eligible` |
+| `rulings` | ruling letter | `ruling_id`, `date`, `short_product_description`, `full_description`, `original_ruling_text`, `safe_to_cite`, `test_eligible` |
 | `ruling_codes` | code found in a letter | `ruling_id`, `code`, `role` |
 
 ### Design decisions
@@ -303,15 +304,18 @@ The agree/disagree labels are kept out of git so the agent can't come across
 them. They are rebuilt from the database by the script. The files in `data/` are
 built from the rulings dataset, so they also stay out of git.
 
-### Rules for later components
+### Rules for anything that uses the test set
+
+Both search methods (sections 6 and 7) follow these rules, and the agent must too:
 
 - **Time rule.** For each test case, search may only use rulings published before
   that case's date. An importer can only rely on rulings that already exist.
 - **No self-lookup.** The 200 test rulings are removed from the search data
   entirely.
 - **Answers are historical.** The answer is the code Customs gave at the time.
-  Some codes may have been renumbered since, which will be checked once the 2027
-  tariff schedule is loaded.
+  23 of them no longer exist as exact 10-digit codes (most were split or
+  renumbered in the last two digits), so results are also reported on the 177
+  that still exist in the 2027 schedule (section 8).
 
 ### Tests
 
@@ -348,8 +352,8 @@ the test case's description:
   down so they don't win just by containing more words.
 
 Words are lowercased, common words ("the", "and") are dropped, and words are
-reduced to their stem ("gloves" -> "glove"). Numbers and model codes are
-ignored. DuckDB's full-text extension does this word processing and stores an
+reduced to their stem ("gloves" -> "glove"). Numbers are dropped, but letters
+inside model codes are kept as words ("HYP-EBB-1109" becomes "hyp" and "ebb"). DuckDB's full-text extension does this word processing and stores an
 index of the words in each description.
 
 ### The search corpus
@@ -451,8 +455,8 @@ with cosine similarity: 1 means the same meaning, around 0 means unrelated.
   short task instruction before the query ("retrieve U.S. Customs rulings for
   the most similar products"). Past rulings are embedded as plain text.
 - **Embeddings are saved** in `data/embeddings.duckdb`, keyed by model and by a
-  hash of the description. Embedding the whole corpus takes about 20-30 minutes
-  the first time. After that only new or changed descriptions are embedded.
+  hash of the description. Embedding the whole corpus took about 35 minutes on
+  an M4 MacBook Air the first time. After that only new or changed descriptions are embedded.
 
 ### What stays the same as BM25
 
@@ -480,8 +484,9 @@ than BM25 on the same 200 cases:
 | Balanced verdict accuracy | 58.0% | 55.0% |
 
 The gap is unlikely to be chance. Comparing case by case, BM25 alone found the
-right top-1 code in 18 cases and embeddings alone in 6 (sign test p = 0.02); for
-hit@5 it was 30 against 15 (p = 0.04).
+right top-1 code in 18 cases and embeddings alone in 6; for hit@5 it was 30
+against 15. A sign test asks how likely a split that uneven would be if the two
+methods were equally good: p = 0.02 and 0.04, so chance is unlikely.
 
 Why: embeddings match the general kind of product, but tariff codes often turn
 on specific details. For example, a woven top and a knit top are in different
@@ -542,7 +547,7 @@ One row per line of the schedule in `hts_lines`, in published order:
 | `description_path` | Every description above it, joined with " > ", including lines without a code. |
 | `general_rate_text` | The line's own general rate text, exactly as published (often empty). |
 | `applicable_rate_text` | The rate that applies to the code (see below). |
-| `rate_kind`, `ad_valorem_percent` | The rate as a number, only where that is certain. |
+| `rate_kind`, `ad_valorem_percent` | The rate as a number, only where that is certain. "Ad valorem" means a percentage of the goods' value. |
 
 The hierarchy comes from indentation: a line belongs under the nearest earlier
 line with a smaller indent.
@@ -580,10 +585,10 @@ deliberately left out:
 ### Test answers in the 2027 schedule
 
 The test answers are the codes Customs gave at the time, and they stay frozen.
-Some have been renumbered since, mostly in the last two digits (for example,
-`3824.99.3900` is now split into `3824.99.39.10` and `.90`). See
-`eval/results/test_set_hts_2027_basic_check.md`; in short, 177 of the 200
-answers still exist as exact 10-digit codes. `evaluate.py` therefore reports
+177 of the 200 still exist as exact 10-digit codes in 2027. Of the other 23, 22
+were split or renumbered in the last two digits (for example, `3824.99.3900` is
+now `3824.99.39.10` and `.90`), and 1 no longer exists even at 8 digits. See
+`eval/results/test_set_hts_2027_basic_check.md`. `evaluate.py` therefore reports
 every result twice: on all 200 cases, and on those 177. Create the summary with
 `uv run python -m dutycheck.evaluate --check-schedule`.
 
@@ -597,5 +602,13 @@ loading one edition leaves other editions untouched.
 
 ## 9. Planned components
 
-- **Agent loop.** Search the rulings, send 3 to 5 short passages to the local
-  model, and return a verdict.
+- **Agent loop.** Search the rulings (BM25, the better of the two methods), check
+  the code and its rate against the 2027 schedule, send 3 to 5 short passages to
+  the local model, and return one of the four verdicts.
+- **Mandatory verification.** Check the agent's answer before it is shown, for
+  example that any code it names exists in the schedule.
+- **API and demo.** A small API for the agent, and a demo for a person to review
+  and approve verdicts.
+- **Combined search (optional).** BM25 and embeddings find different rulings:
+  together, the right code is in the top 5 for 51% of cases, against 43.5% for
+  BM25 alone. Combining them could give the agent better evidence.

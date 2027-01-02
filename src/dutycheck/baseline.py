@@ -91,7 +91,8 @@ def build_index(db: duckdb.DuckDBPyConnection) -> None:
 
     The index splits each description into words, lowercases them, drops common
     English words ("the", "and") and reduces words to their stem ("gloves" ->
-    "glove"). Numbers and model codes are dropped.
+    "glove"). Numbers are dropped; letters inside model codes ("HYP-EBB-1109"
+    becomes "hyp", "ebb") are kept as words.
     """
     db.execute("install fts; load fts")
     db.execute(

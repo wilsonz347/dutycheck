@@ -85,6 +85,8 @@ def download_edition(edition: str) -> Path:
 def parse_rate(rate_text: str) -> tuple[str | None, float | None]:
     """Return (kind, percent) for a general rate, only where the meaning is certain.
 
+    "ad_valorem" means a percentage of the goods' value.
+
     "Free" -> ("free", 0.0); "6.5%" -> ("ad_valorem", 6.5); any other text ->
     ("other", None); no rate -> (None, None).
     """

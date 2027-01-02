@@ -1,2 +1,1 @@
-def main() -> None:
-    print("Hello from dutycheck!")
+"""DutyCheck: checks proposed import tariff codes against past U.S. Customs rulings."""

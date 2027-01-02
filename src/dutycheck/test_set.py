@@ -12,14 +12,14 @@ How cases are chosen:
    and an answer that doesn't depend on quota limits. Cases where the codes
    differ only in the last two digits are left out: the duty rate is the same,
    so they are neither a clean agree nor a clean disagree.
-2. Rulings listed in eval/excluded_rulings.csv are skipped. These are decisions
-   made in manual review, such as near-duplicate products.
-3. Descriptions are cleaned automatically, then the fixes in
-   eval/description_edits.csv are applied (also from manual review).
-4. Each group is shuffled with a fixed random seed, and cases are taken in that
+2. Descriptions are cleaned automatically, then the fixes in
+   eval/description_edits.csv (from manual review) are applied.
+3. Each group is shuffled with a fixed random seed, and cases are taken in that
    order until the group has 100, with at most 13 agree or 12 disagree cases
-   per chapter.
-   The cap stops a few big chapters (machinery, toys, electronics) from dominating.
+   per chapter. The cap stops a few big chapters (machinery, toys, electronics)
+   from dominating. Rulings in eval/excluded_rulings.csv (decisions from manual
+   review, such as near-duplicates) are skipped during this pick, so each
+   exclusion swaps in just the next case.
 
 Outputs (all in data/test_set/, which git ignores):
   inputs.csv      - what the agent sees: no ruling ID, no answer.
@@ -96,7 +96,8 @@ FINGERPRINT_FILE = EVAL_DIR / "test_set_fingerprint.txt"
 
 # Words that point at the classification itself rather than the product, e.g.
 # "It is not classified as a bicycle", "falls under heading 8711", or
-# "It is similar to the product in NY N014655 ruling".
+# "It is similar to the product in NY N014655 ruling". GRI stands for the General
+# Rules of Interpretation, the rules Customs cites when classifying.
 REVEALING_WORDS_REGEX = re.compile(
     r"""\b(?: classif\w* | HTS\w* | tariff | subheadings? | headings? | chapter \s+ \d+
            | harmonized | GRI | rulings? | (?:NY|HQ) \s+ [A-Z]? \d{5,6} )\b""",
@@ -424,77 +425,67 @@ def report_refill(
         print("Review these in data/test_set/audit.csv before committing.")
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Build the DutyCheck test set.")
-    parser.add_argument(
-        "--refill",
-        action="store_true",
-        help=(
-            "Replace excluded or no-longer-qualifying cases, keeping all others, "
-            "and accept any changes to kept cases. Prints everything that changed."
-        ),
-    )
-    refill = parser.parse_args().refill
-    frozen_ids = (
-        [row["ruling_id"] for row in read_csv(IDS_FILE)] if IDS_FILE.exists() else []
-    )
-
-    edits = read_csv(EDITS_FILE)
-    excluded_ids = frozenset(row["ruling_id"] for row in read_csv(EXCLUDED_FILE))
-
+def load_candidates_with_edits(edits: list[dict]) -> list[dict]:
+    """Load every possible test case, and stop if a manual edit would never run."""
     db = duckdb.connect(str(DATABASE_FILE), read_only=True)
     candidates = load_candidates(db, edits)
     db.close()
-
-    # An edit for a ruling that isn't a candidate would never run. Catch that.
     candidate_ids = {case["ruling_id"] for case in candidates}
     unused_edits = {edit["ruling_id"] for edit in edits} - candidate_ids
     if unused_edits:
         raise SystemExit(
             f"Description edits for rulings that aren't candidates: {unused_edits}"
         )
+    return candidates
 
-    # The last audit file written is the version that was reviewed by hand.
-    reviewed = read_csv(AUDIT_FILE) if AUDIT_FILE.exists() else []
 
-    sampling = refill or not frozen_ids
-    if sampling:
-        chosen = []
-        for group in ("agree", "disagree"):
-            group_candidates = [c for c in candidates if c["group"] == group]
-            chosen += sample_group(
-                group_candidates,
-                RANDOM_SEED,
-                MAX_PER_CHAPTER[group],
-                excluded_ids,
-                keep_ids=frozenset(frozen_ids),
-            )
-        check_group_limits(chosen)
-    else:
-        chosen = select_frozen_cases(candidates, frozen_ids)
-        if not FINGERPRINT_FILE.exists():
-            raise SystemExit(
-                f"{FINGERPRINT_FILE} is missing. Run with --refill to create it."
-            )
-
-    assign_case_ids(chosen)
-
-    if not sampling and fingerprint(chosen) != FINGERPRINT_FILE.read_text().strip():
-        # Write the rebuilt cases to a separate file so they can be compared with
-        # the reviewed audit.csv, which is left untouched.
-        write_csv(CHANGED_AUDIT_FILE, chosen, AUDIT_COLUMNS)
-        changes = describe_changes(reviewed, chosen)
-        listed = (
-            "\n".join(f"  {line}" for line in changes)
-            or "  (no reviewed audit.csv to compare with)"
+def sample_cases(
+    candidates: list[dict], excluded_ids: frozenset[str], frozen_ids: list[str]
+) -> list[dict]:
+    """Sample both groups, keeping every listed case that still qualifies."""
+    chosen = []
+    for group in ("agree", "disagree"):
+        group_candidates = [c for c in candidates if c["group"] == group]
+        chosen += sample_group(
+            group_candidates,
+            RANDOM_SEED,
+            MAX_PER_CHAPTER[group],
+            excluded_ids,
+            keep_ids=frozenset(frozen_ids),
         )
+    check_group_limits(chosen)
+    return chosen
+
+
+def stop_if_changed_since_review(chosen: list[dict], reviewed: list[dict]) -> None:
+    """Stop if a frozen case's input or answer no longer matches the fingerprint,
+    or if there is no fingerprint yet.
+
+    The rebuilt cases are written to a separate file so they can be compared
+    with the reviewed audit.csv, which is left untouched.
+    """
+    if not FINGERPRINT_FILE.exists():
         raise SystemExit(
-            "The test set changed since it was reviewed, probably because the "
-            f"extraction rules changed:\n{listed}\n"
-            f"The rebuilt cases are in {CHANGED_AUDIT_FILE}. If the changes are "
-            "correct, accept them with --refill."
+            f"{FINGERPRINT_FILE} is missing. Run with --refill to create it."
         )
+    if fingerprint(chosen) == FINGERPRINT_FILE.read_text().strip():
+        return
+    write_csv(CHANGED_AUDIT_FILE, chosen, AUDIT_COLUMNS)
+    changes = describe_changes(reviewed, chosen)
+    listed = (
+        "\n".join(f"  {line}" for line in changes)
+        or "  (no reviewed audit.csv to compare with)"
+    )
+    raise SystemExit(
+        "The test set changed since it was reviewed, probably because the "
+        f"extraction rules changed:\n{listed}\n"
+        f"The rebuilt cases are in {CHANGED_AUDIT_FILE}. If the changes are "
+        "correct, accept them with --refill."
+    )
 
+
+def write_test_set_files(chosen: list[dict]) -> None:
+    """Write the agent's inputs, the answer key, and the audit file."""
     write_csv(
         INPUTS_FILE, chosen, ["case_id", "date", "cleaned_description", "proposed_code"]
     )
@@ -507,11 +498,14 @@ def main() -> None:
     # A comparison file left over from an earlier mismatch is out of date now.
     CHANGED_AUDIT_FILE.unlink(missing_ok=True)
 
-    if sampling:
-        write_csv(IDS_FILE, sorted(chosen, key=lambda c: c["ruling_id"]), ["ruling_id"])
-        FINGERPRINT_FILE.write_text(fingerprint(chosen) + "\n")
-        report_refill(frozen_ids, reviewed, chosen)
 
+def save_new_frozen_list(chosen: list[dict]) -> None:
+    """Record the chosen ruling IDs and their fingerprint as the official test set."""
+    write_csv(IDS_FILE, sorted(chosen, key=lambda c: c["ruling_id"]), ["ruling_id"])
+    FINGERPRINT_FILE.write_text(fingerprint(chosen) + "\n")
+
+
+def print_group_counts(candidates: list[dict], chosen: list[dict]) -> None:
     available = Counter(c["group"] for c in candidates)
     picked = Counter(c["group"] for c in chosen)
     for group in ("agree", "disagree"):
@@ -521,6 +515,44 @@ def main() -> None:
                 f"WARNING: {group} has only {picked[group]} of {CASES_PER_GROUP} cases. "
                 "Not enough candidates left under the chapter cap."
             )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Build the DutyCheck test set.")
+    parser.add_argument(
+        "--refill",
+        action="store_true",
+        help=(
+            "Replace excluded or no-longer-qualifying cases, keeping all others, "
+            "and accept any changes to kept cases. Prints everything that changed."
+        ),
+    )
+    refill = parser.parse_args().refill
+
+    frozen_ids = (
+        [row["ruling_id"] for row in read_csv(IDS_FILE)] if IDS_FILE.exists() else []
+    )
+    excluded_ids = frozenset(row["ruling_id"] for row in read_csv(EXCLUDED_FILE))
+    # The last audit file written is the version that was reviewed by hand.
+    reviewed = read_csv(AUDIT_FILE) if AUDIT_FILE.exists() else []
+    candidates = load_candidates_with_edits(read_csv(EDITS_FILE))
+
+    # Sample only when refilling or when there is no frozen list yet; otherwise
+    # rebuild exactly the listed cases and stop if anything about them changed.
+    sampling = refill or not frozen_ids
+    if sampling:
+        chosen = sample_cases(candidates, excluded_ids, frozen_ids)
+        assign_case_ids(chosen)
+    else:
+        chosen = select_frozen_cases(candidates, frozen_ids)
+        assign_case_ids(chosen)
+        stop_if_changed_since_review(chosen, reviewed)
+
+    write_test_set_files(chosen)
+    if sampling:
+        save_new_frozen_list(chosen)
+        report_refill(frozen_ids, reviewed, chosen)
+    print_group_counts(candidates, chosen)
 
 
 if __name__ == "__main__":
