@@ -26,17 +26,21 @@ built; section 9 lists what is planned.
 
 ## 2. Overview
 
+```mermaid
+flowchart LR
+  A["Customs rulings<br/>(public copy)"] --> D[("Local database<br/>DuckDB")]
+  B["2027 tariff schedule<br/>(USITC)"] --> D
+  D --> T["Frozen test set"]
+  D --> S["Search<br/>(BM25, embeddings)"]
+  T -- "inputs only" --> S
+  S --> E["Scoring<br/>evaluate.py"]
+  T -- "answer key" --> E
+  D -.-> G["Agent<br/>(planned)"]
+  G -.-> P["Person approves"]
 ```
-  Data sources                Database (DuckDB)           Agent (planned)
-  ────────────                ─────────────────           ───────────────
-  Customs rulings  ──────▶  rulings, ruling_codes  ──┐
-  Tariff schedule  ──────▶  hts_lines (codes and   ──┼──▶  will search rulings,
-  (USITC, 2027)             general duty rates)      │     check codes and rates,
-                                                     │     return a verdict
-                            Test set (eval/)         │        │
-                            measures the agent ──────┘        ▼
-                                                       person approves
-```
+
+The answer key only ever flows into scoring. Search, and later the agent, see
+only the product description, the date and the proposed code.
 
 | Component | Status |
 |---|---|
@@ -91,6 +95,15 @@ pipeline handles them:
 
 ### Steps
 
+```mermaid
+flowchart LR
+  F["Download<br/>rulings file"] --> C{"Checksum<br/>matches?"}
+  C -- no --> X["Stop"]
+  C -- yes --> L["Load letters<br/>(rulings table)"]
+  L --> R["Find codes in each letter<br/>and label their role<br/>(ruling_codes table)"]
+  R --> M["Mark rulings with<br/>one clear answer<br/>(test_eligible)"]
+```
+
 1. **Download and verify.** Downloads the file into `data/` and checks its SHA-256
    checksum. If it doesn't match the expected value, the script stops.
 2. **Load the letters.** Adds one row per ruling to the `rulings` table, with the
@@ -137,8 +150,9 @@ Special cases:
   a semicolon: in "should not be classified in X, but rather in Y", Y is the
   proposal.
 - **Revocations.** Letters that revoke an earlier ruling quote it, including its
-  old "will be" sentence. In those letters, only statements after the HOLDING
-  section, where the new decision appears, count as final.
+  old "will be" sentence. In letters that say REVOKED or MODIFIED (in capitals),
+  only "will be" statements after the last HOLDING heading, where the new
+  decision appears, count as final.
 
 ### Test-eligible rulings
 
@@ -156,7 +170,7 @@ evidence.
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `rulings` | ruling letter | `ruling_id`, `date`, `short_product_description`, `original_ruling_text`, `safe_to_cite`, `test_eligible` |
+| `rulings` | ruling letter | `ruling_id`, `date`, `short_product_description`, `full_description`, `original_ruling_text`, `safe_to_cite`, `test_eligible` |
 | `ruling_codes` | code found in a letter | `ruling_id`, `code`, `role` |
 
 ### Design decisions
@@ -253,6 +267,20 @@ rebuilds the files for exactly those cases; it doesn't sample again. This matter
 because any change to the extraction rules changes which rulings are candidates,
 and sampling again would then pick a different set than the one reviewed.
 
+```mermaid
+flowchart TD
+  Start["Run test_set"] --> Mode{"--refill?"}
+  Mode -- "no (normal run)" --> Load["Rebuild exactly the<br/>listed cases"]
+  Load --> Q{"Every listed case<br/>still qualifies?"}
+  Q -- no --> Stop1["Stop and name them"]
+  Q -- yes --> F{"Fingerprint<br/>matches?"}
+  F -- no --> Stop2["Stop, list what changed,<br/>write audit_changed.csv"]
+  F -- yes --> W["Write the files<br/>(identical to before)"]
+  Mode -- yes --> K["Keep every listed case<br/>that still qualifies"]
+  K --> Fill["Fill the gaps in<br/>seeded order"]
+  Fill --> Rep["Print every added, removed<br/>or changed case for review"]
+```
+
 Two checks stop the script instead of letting the test set change silently:
 
 - **A listed case no longer qualifies**, for example because a rule change means
@@ -303,15 +331,18 @@ The agree/disagree labels are kept out of git so the agent can't come across
 them. They are rebuilt from the database by the script. The files in `data/` are
 built from the rulings dataset, so they also stay out of git.
 
-### Rules for later components
+### Rules for anything that uses the test set
+
+Both search methods (sections 6 and 7) follow these rules, and the agent must too:
 
 - **Time rule.** For each test case, search may only use rulings published before
   that case's date. An importer can only rely on rulings that already exist.
 - **No self-lookup.** The 200 test rulings are removed from the search data
   entirely.
 - **Answers are historical.** The answer is the code Customs gave at the time.
-  Some codes may have been renumbered since, which will be checked once the 2027
-  tariff schedule is loaded.
+  23 of them no longer exist as exact 10-digit codes (most were split or
+  renumbered in the last two digits), so results are also reported on the 177
+  that still exist in the 2027 schedule (section 8).
 
 ### Tests
 
@@ -348,8 +379,8 @@ the test case's description:
   down so they don't win just by containing more words.
 
 Words are lowercased, common words ("the", "and") are dropped, and words are
-reduced to their stem ("gloves" -> "glove"). Numbers and model codes are
-ignored. DuckDB's full-text extension does this word processing and stores an
+reduced to their stem ("gloves" -> "glove"). Numbers are dropped, but letters
+inside model codes are kept as words ("HYP-EBB-1109" becomes "hyp" and "ebb"). DuckDB's full-text extension does this word processing and stores an
 index of the words in each description.
 
 ### The search corpus
@@ -396,20 +427,27 @@ cases separately:
 
 ### Results
 
-See `eval/results/bm25_baseline.md`. Balanced verdict accuracy is 58%. The high
-verdict accuracy on disagree cases mostly comes from the 10-digit rule: any
-mismatch counts as "disagree", even when the predicted code is also wrong.
-The correct-code rate and hit@5 are better measures of what search finds.
+Full tables are in `eval/results/bm25_baseline.md`. The headline:
 
-Things that slightly affect the numbers:
+| | BM25 |
+|---|---:|
+| Right code as the top result | about 1 in 4 |
+| Right code somewhere in the top 5 | about 4 in 10 |
+| Balanced verdict accuracy | 58% (50% is the "always the same verdict" level) |
 
-- **8-digit corpus codes.** 778 corpus rulings have an 8-digit final code. Under
-  the 10-digit rule these can never match, so they push verdicts slightly toward
-  "disagree" (they were the top-1 result in 4 cases).
+Disagree cases look easy: any wrong code counts as "disagree", even when the
+predicted code is also wrong. So the correct-code rate and the top-5 rate are
+the better measures of what search actually finds.
+
+Small things that nudge the numbers, none of which changes the picture:
+
+- **8-digit corpus codes.** A few hundred corpus rulings have only an 8-digit
+  final code. Under the 10-digit rule these can never match, so they push
+  verdicts slightly toward "disagree".
 - **Excluded near-duplicates.** Rulings excluded from the test set as
-  near-duplicates stay in the corpus. They can be retrieved when they are dated
-  earlier, which is fair under the time rule but flatters the baseline a little
-  (3 of the 1,000 results).
+  near-duplicates stay in the corpus and can be retrieved when dated earlier.
+  That's fair under the time rule, and rerunning without them left every top
+  result the same.
 - **Manual edits.** The automatic description cleaning is identical for the
   corpus and the test inputs. The manual edits in `eval/description_edits.csv`
   apply only to test inputs, since they were made while reviewing those cases.
@@ -451,8 +489,8 @@ with cosine similarity: 1 means the same meaning, around 0 means unrelated.
   short task instruction before the query ("retrieve U.S. Customs rulings for
   the most similar products"). Past rulings are embedded as plain text.
 - **Embeddings are saved** in `data/embeddings.duckdb`, keyed by model and by a
-  hash of the description. Embedding the whole corpus takes about 20-30 minutes
-  the first time. After that only new or changed descriptions are embedded.
+  hash of the description. Embedding the whole corpus took about 35 minutes on
+  an M4 MacBook Air the first time. After that only new or changed descriptions are embedded.
 
 ### What stays the same as BM25
 
@@ -470,18 +508,17 @@ could affect.
 
 ### Results
 
-See `eval/results/embedding_qwen3-embedding-0.6b.md`. Embedding search did worse
-than BM25 on the same 200 cases:
+Embedding search did worse than BM25 on the same cases (full tables in
+`eval/results/embedding_qwen3-embedding-0.6b.md`):
 
-| Metric | BM25 | Embeddings |
+| | BM25 | Embeddings |
 |---|---:|---:|
-| Correct code (top-1) | 27.0% | 21.0% |
-| Correct code in top 5 (hit@5) | 43.5% | 36.0% |
-| Balanced verdict accuracy | 58.0% | 55.0% |
+| Right code as the top result | 27% | 21% |
+| Right code in the top 5 | 44% | 36% |
 
-The gap is unlikely to be chance. Comparing case by case, BM25 alone found the
-right top-1 code in 18 cases and embeddings alone in 6 (sign test p = 0.02); for
-hit@5 it was 30 against 15 (p = 0.04).
+The gap is unlikely to be chance: on cases where only one method got it right,
+BM25 won about three times as often (a sign test puts the chance of a split that
+uneven, if both were equally good, at about 2%).
 
 Why: embeddings match the general kind of product, but tariff codes often turn
 on specific details. For example, a woven top and a knit top are in different
@@ -490,9 +527,9 @@ two viscose tops as close. Some BM25 wins are luck, though: a shared phrase like
 "100% polyester woven fabric" can pull in an unrelated product with the right
 code.
 
-The two methods find different rulings: they agree on the top-1 ruling in only
-40 of 200 cases, and the right code is in the top 5 of at least one of them in
-102 cases (51%), more than either alone. Combining them is a possible next step.
+The two methods often find different rulings. Together, the right code is in
+the top 5 of at least one of them for about half the cases, more than either
+alone, so combining them is a possible next step.
 
 ### Caveat
 
@@ -542,7 +579,15 @@ One row per line of the schedule in `hts_lines`, in published order:
 | `description_path` | Every description above it, joined with " > ", including lines without a code. |
 | `general_rate_text` | The line's own general rate text, exactly as published (often empty). |
 | `applicable_rate_text` | The rate that applies to the code (see below). |
-| `rate_kind`, `ad_valorem_percent` | The rate as a number, only where that is certain. |
+| `rate_kind`, `ad_valorem_percent` | The rate as a number, only where that is certain. "Ad valorem" means a percentage of the goods' value. |
+
+```mermaid
+flowchart TD
+  H["6211 · Track suits, ski-suits and swimwear; other garments"] --> S["6211.43 · Of man-made fibers"]
+  S --> R["6211.43.05 · Recreational performance outerwear<br/>general rate: 16%"]
+  R --> N["(no code) · Coveralls, jumpsuits and similar apparel"]
+  N --> C["6211.43.05.07 · Other, insulated for cold weather<br/>takes its rate from 6211.43.05"]
+```
 
 The hierarchy comes from indentation: a line belongs under the nearest earlier
 line with a smaller indent.
@@ -580,11 +625,11 @@ deliberately left out:
 ### Test answers in the 2027 schedule
 
 The test answers are the codes Customs gave at the time, and they stay frozen.
-Some have been renumbered since, mostly in the last two digits (for example,
-`3824.99.3900` is now split into `3824.99.39.10` and `.90`). See
-`eval/results/test_set_hts_2027_basic_check.md`; in short, 177 of the 200
-answers still exist as exact 10-digit codes. `evaluate.py` therefore reports
-every result twice: on all 200 cases, and on those 177. Create the summary with
+Most (177 of 200) still exist exactly in 2027. Nearly all the others were split
+or renumbered in their last two digits; for example, `3824.99.3900` is now
+`3824.99.39.10` and `.90`. The counts are in
+`eval/results/test_set_hts_2027_basic_check.md`. `evaluate.py` reports every
+result twice: on all 200 cases, and on the 177 that still exist. Create the summary with
 `uv run python -m dutycheck.evaluate --check-schedule`.
 
 ### Tests
@@ -597,5 +642,13 @@ loading one edition leaves other editions untouched.
 
 ## 9. Planned components
 
-- **Agent loop.** Search the rulings, send 3 to 5 short passages to the local
-  model, and return a verdict.
+- **Agent loop.** Search the rulings (BM25, the better of the two methods), check
+  the code and its rate against the 2027 schedule, send 3 to 5 short passages to
+  the local model, and return one of the four verdicts.
+- **Mandatory verification.** Check the agent's answer before it is shown, for
+  example that any code it names exists in the schedule.
+- **API and demo.** A small API for the agent, and a demo for a person to review
+  and approve verdicts.
+- **Combined search (optional).** BM25 and embeddings find different rulings:
+  together, the right code is in the top 5 for 51% of cases, against 43.5% for
+  BM25 alone. Combining them could give the agent better evidence.

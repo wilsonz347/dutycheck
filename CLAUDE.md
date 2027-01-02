@@ -19,6 +19,7 @@ escalate. A person approves every decision. See README.md for roadmap.
 - Install: `uv sync`
 - Test: `uv run pytest`
 - Lint: `uv run ruff check .` / format: `uv run ruff format .`
+- Pipeline steps, in order: see the Quickstart in `README.md`.
 
 ## Code readability
 Readability is a priority. Write for a data science student reviewing code they
@@ -54,10 +55,10 @@ Rulings come from an unofficial Hugging Face copy of Customs' CROSS site
   the cases whose answer still exists in the current schedule.
 
 ## Local model
-- Embedding model: `qwen3-embedding:0.6b` through Ollama, set in `pyproject.toml`
-  under `[tool.dutycheck]`.
-- Model: Qwen3.5-9B through Ollama (`qwen3.5:9b-q4_K_M`). Keep the model name in
-  config, never hardcoded.
+- Embedding model: `qwen3-embedding:0.6b` through Ollama.
+- Agent model (planned): Qwen3.5-9B through Ollama (`qwen3.5:9b-q4_K_M`).
+- Keep model names in config (`pyproject.toml`, under `[tool.dutycheck]`), never
+  hardcoded.
 - Run Ollama as the Mac app, not in Docker, because Docker on a Mac can't use the
   Apple GPU. Only the API goes in Docker, and it calls Ollama on the host.
 - Context window: 8K tokens. Try 16K only if memory allows (16 GB Mac).
@@ -66,4 +67,6 @@ Rulings come from an unofficial Hugging Face copy of Customs' CROSS site
 ## Layout
 - `src/dutycheck/`: package code
 - `tests/`: pytest tests
+- `docs/PROJECT_GUIDE.md`: how the system works
+- `eval/`: the frozen test set definition and summary results (no answers)
 - `data/`: local datasets and `*.duckdb` files, gitignored. Never commit data.
