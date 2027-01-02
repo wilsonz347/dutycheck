@@ -44,6 +44,14 @@ Rulings come from an unofficial Hugging Face copy of Customs' CROSS site
 - Only give the model fields that can't reveal the answer code. Check each field
   before using it as the product description.
 - Use the latest HTS edition. Check for a newer edition or revision before relying on one.
+- The tariff schedule is the USITC HTS, pinned per edition (URL and SHA-256) in `hts.py`.
+  Add each new revision as a new edition; never replace an existing one.
+- Keep published description and rate text unchanged. Convert a rate to a number only
+  when it is certain ("Free", a plain percentage). Don't guess inherited or complex rates.
+- General duty rates only: trade-agreement rates, column 2, chapter 99 additional
+  duties and footnotes are out of scope.
+- The frozen test answers are historical codes. Report results on all 200 cases and on
+  the cases whose answer still exists in the current schedule.
 
 ## Local model
 - Embedding model: `qwen3-embedding:0.6b` through Ollama, set in `pyproject.toml`

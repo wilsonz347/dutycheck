@@ -15,16 +15,29 @@ Verdict: "agree" if the predicted code equals the importer's proposed code (all
 Results are reported separately for agree and disagree cases. The test set is
 half and half by design, so a pooled number would hide how each group does.
 
+Results are reported twice: on all 200 cases, and on the cases whose answer
+code still exists in the current tariff schedule (loaded by dutycheck.hts).
+The test answers are the codes Customs gave at the time; some have since been
+renumbered, and an agent checking codes against today's schedule could never
+give them.
+
 Run it with: uv run python -m dutycheck.evaluate
+To summarise which test answers still exist in the schedule:
+    uv run python -m dutycheck.evaluate --check-schedule
 """
 
 import argparse
 from pathlib import Path
 
+import duckdb
+
 from dutycheck.baseline import PREDICTIONS_FILE
+from dutycheck.hts import CURRENT_EDITION
+from dutycheck.rulings import DATABASE_FILE
 from dutycheck.test_set import ANSWER_KEY_FILE, EVAL_DIR, read_csv
 
 RESULTS_DIR = EVAL_DIR / "results"
+SCHEDULE_CHECK_FILE = RESULTS_DIR / f"test_set_hts_{CURRENT_EDITION}_check.md"
 
 
 def verdict(predicted_code: str, proposed_code: str) -> str | None:
@@ -105,11 +118,63 @@ ROW_LABELS = [
 ]
 
 
-def format_report(name: str, results: dict[str, dict]) -> str:
+def schedule_codes(edition: str = CURRENT_EDITION) -> set[str] | None:
+    """All 10-digit codes (digits only) in a loaded schedule edition, or None."""
+    if not DATABASE_FILE.exists():
+        return None
+    try:
+        db = duckdb.connect(str(DATABASE_FILE), read_only=True)
+    except duckdb.IOException:
+        raise SystemExit(
+            f"{DATABASE_FILE} is in use by another process. Wait for it to finish."
+        )
+    try:
+        rows = db.execute(
+            "select digits from hts_lines where edition = ? and level = 10", [edition]
+        ).fetchall()
+    except duckdb.CatalogException:  # the schedule hasn't been loaded yet
+        return None
+    finally:
+        db.close()
+    return {digits for (digits,) in rows} or None
+
+
+def still_in_schedule(answer_key: list[dict], codes: set[str]) -> list[dict]:
+    """The cases whose answer code exists, all 10 digits, in the schedule."""
+    return [a for a in answer_key if a["final_code"].replace(".", "") in codes]
+
+
+def schedule_check(answer_key: list[dict], codes: set[str]) -> str:
+    """A Markdown summary of how many answers and proposals still exist."""
+    eight_digit = {code[:8] for code in codes}
+    lines = [
+        f"# Test set codes in the {CURRENT_EDITION} tariff schedule",
+        "",
+        "Counts only; no individual cases.",
+        "",
+        "| Codes | Group | Exact 10-digit code exists | Only its 8-digit code exists | Not in schedule |",
+        "|---|---|---:|---:|---:|",
+    ]
+    for field, label in (
+        ("final_code", "Customs' answers"),
+        ("proposed_code", "Proposals"),
+    ):
+        for group in ("agree", "disagree"):
+            digits = [
+                a[field].replace(".", "") for a in answer_key if a["group"] == group
+            ]
+            exact = sum(d in codes for d in digits)
+            only_8 = sum(d not in codes and d[:8] in eight_digit for d in digits)
+            missing = len(digits) - exact - only_8
+            lines.append(f"| {label} | {group} | {exact} | {only_8} | {missing} |")
+    return "\n".join(lines) + "\n"
+
+
+def format_report(name: str, results: dict[str, dict], heading: str = "#") -> str:
     """A Markdown table of the results, one column per group."""
     counts = " | ".join(str(results[g]["cases"]) for g in ("agree", "disagree", "all"))
     lines = [
-        f"# {name}",
+        f"{heading} {name}",
         "",
         "| Metric | Agree | Disagree | All |",
         "|---|---:|---:|---:|",
@@ -140,10 +205,37 @@ def main() -> None:
     )
     parser.add_argument("--name", default="BM25 search baseline")
     parser.add_argument("--output", default=str(RESULTS_DIR / "bm25_baseline.md"))
+    parser.add_argument(
+        "--check-schedule",
+        action="store_true",
+        help="Only summarise which test codes still exist in the current schedule.",
+    )
     args = parser.parse_args()
 
-    results = evaluate(read_csv(Path(args.predictions)), read_csv(ANSWER_KEY_FILE))
-    report = format_report(args.name, results)
+    answer_key = read_csv(ANSWER_KEY_FILE)
+    codes = schedule_codes()
+
+    if args.check_schedule:
+        if codes is None:
+            raise SystemExit("Load the schedule first: uv run python -m dutycheck.hts")
+        summary = schedule_check(answer_key, codes)
+        print(summary)
+        SCHEDULE_CHECK_FILE.parent.mkdir(parents=True, exist_ok=True)
+        SCHEDULE_CHECK_FILE.write_text(summary)
+        print(f"Written to {SCHEDULE_CHECK_FILE}")
+        return
+
+    predictions = read_csv(Path(args.predictions))
+    report = format_report(args.name, evaluate(predictions, answer_key))
+    if codes is None:
+        report += "\n(Schedule not loaded, so no results for still-valid cases.)\n"
+    else:
+        valid = still_in_schedule(answer_key, codes)
+        report += "\n" + format_report(
+            f"Cases whose answer still exists in the {CURRENT_EDITION} schedule",
+            evaluate(predictions, valid),
+            heading="##",
+        )
     print(report)
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)

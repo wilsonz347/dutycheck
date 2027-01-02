@@ -18,11 +18,11 @@ compare them with past U.S. Customs rulings, and recommend one of four verdicts:
 
 A person will approve every verdict.
 
-**What exists today** is the data preparation (the rulings database and a
-reviewed test set), plus two search methods that set the score the agent must
-beat: keyword search (BM25) and embedding search. The agent and the tariff data
-are not built yet. Sections 4 to 7 describe what is built; section 8 lists what
-is planned.
+**What exists today** is the data preparation (the rulings database, a reviewed
+test set, and the 2027 tariff schedule with general duty rates), plus two search
+methods that set the score the agent must beat: keyword search (BM25) and
+embedding search. The agent is not built yet. Sections 4 to 8 describe what is
+built; section 9 lists what is planned.
 
 ## 2. Overview
 
@@ -30,11 +30,11 @@ is planned.
   Data sources                Database (DuckDB)           Agent (planned)
   ────────────                ─────────────────           ───────────────
   Customs rulings  ──────▶  rulings, ruling_codes  ──┐
-  Tariff schedule  ──────▶  hts (planned)          ──┼──▶  will search rulings,
-  Yearly duty rates ─────▶  duty_rates (planned)   ──┘     ask the local model,
-  (planned)                                                return a verdict
-                            Test set (eval/)                  │
-                            measures the agent                ▼
+  Tariff schedule  ──────▶  hts_lines (codes and   ──┼──▶  will search rulings,
+  (USITC, 2027)             general duty rates)      │     check codes and rates,
+                                                     │     return a verdict
+                            Test set (eval/)         │        │
+                            measures the agent ──────┘        ▼
                                                        person approves
 ```
 
@@ -42,7 +42,7 @@ is planned.
 |---|---|
 | Rulings pipeline (`src/dutycheck/rulings.py`) | Built |
 | Test set (`src/dutycheck/test_set.py`) | Built |
-| Tariff schedule and duty rates pipelines | Planned |
+| Tariff schedule and general duty rates (`hts.py`) | Built |
 | Search baseline and scoring (`baseline.py`, `evaluate.py`) | Built |
 | Embedding search (`embedding_search.py`) | Built |
 | Agent loop, verification, API and demo | Planned |
@@ -507,9 +507,95 @@ ranking, that saved embeddings are reused and changed descriptions are embedded
 again, and the Ollama request (against a fake server, so the tests don't need
 Ollama running).
 
-## 8. Planned components
+## 8. Tariff schedule and general duty rates (`hts.py`)
 
-- **Tariff schedule and duty rates.** Load the official code list and yearly duty
-  rates from USITC, and check the test set's answers against the 2027 schedule.
+### Purpose
+
+The official list of U.S. tariff codes and their general duty rates. The agent
+will use it to check that a code exists and to read its legal description and
+rate. It is also used to see which test answers are still valid codes today.
+
+Run with `uv run python -m dutycheck.hts`.
+
+### Source and versions
+
+The source is the USITC's Harmonized Tariff Schedule, 2027 Basic Edition, in
+JSON (published 1 January 2027). Each edition is pinned to one exact file (URL
+and SHA-256 in `EDITIONS` in `hts.py`), and the script stops if the downloaded
+file doesn't match. Every row in the database is labelled with its edition.
+When USITC publishes a revision, it is added as a new edition alongside the old
+one; an existing edition is never silently replaced. The `hts_editions` table
+records the checksum each edition was loaded from, and loading an edition from
+a different file stops with an error.
+
+The separate USITC DataWeb duty-rate files are not used, because the schedule
+already contains the 2027 general rates.
+
+### What is stored
+
+One row per line of the schedule in `hts_lines`, in published order:
+
+| Column | Meaning |
+|---|---|
+| `code`, `digits`, `level` | The code as published (`6211.43.05.07`), digits only, and 4, 6, 8 or 10 digits. Empty for heading lines such as "Other:". |
+| `description` | The line's own text, exactly as published. |
+| `description_path` | Every description above it, joined with " > ", including lines without a code. |
+| `general_rate_text` | The line's own general rate text, exactly as published (often empty). |
+| `applicable_rate_text` | The rate that applies to the code (see below). |
+| `rate_kind`, `ad_valorem_percent` | The rate as a number, only where that is certain. |
+
+The hierarchy comes from indentation: a line belongs under the nearest earlier
+line with a smaller indent.
+
+### How rates are handled
+
+- **Which rate applies.** Rates are usually set on 8-digit lines; 10-digit codes
+  are statistical breakdowns without a rate of their own. A 10-digit code gets
+  its 8-digit line's rate only when that line is exactly its own 8-digit code.
+  Otherwise the applicable rate is left empty rather than guessed. In the 2027
+  edition, every 10-digit code has a rate except `9802.00.91.00`.
+- **Converting to numbers.** Only two forms are converted: "Free" (0%) and a plain
+  percentage such as "6.5%". Everything else stays as text with no number:
+  per-unit rates ("2.2¢/kg"), mixed rates ("46.3¢/kg + 14.9%"), and references
+  such as "The duty provided in the applicable subheading". Calculating a duty
+  for these needs the quantity, weight or another line, which this table doesn't
+  attempt.
+
+### What is not included
+
+DutyCheck compares general duty rates only. These parts of the schedule are
+deliberately left out:
+
+- **Special rates (trade agreements).** The "special" column lists lower rates
+  for goods that qualify under programs such as USMCA or GSP. Whether a product
+  qualifies depends on its origin and paperwork, which DutyCheck doesn't check.
+- **Column 2 rates.** The "other" column, for the few countries without normal
+  trade relations.
+- **Chapter 99 additional duties.** Extra duties, such as Section 301 duties on
+  some goods from China, are listed in chapter 99 and added on top of the general
+  rate. They depend on the country of origin and change often, so the general
+  rate shown is not necessarily the total duty owed.
+- **Footnotes.** Notes attached to lines, often pointing to chapter 99.
+
+### Test answers in the 2027 schedule
+
+The test answers are the codes Customs gave at the time, and they stay frozen.
+Some have been renumbered since, mostly in the last two digits (for example,
+`3824.99.3900` is now split into `3824.99.39.10` and `.90`). See
+`eval/results/test_set_hts_2027_basic_check.md`; in short, 177 of the 200
+answers still exist as exact 10-digit codes. `evaluate.py` therefore reports
+every result twice: on all 200 cases, and on those 177. Create the summary with
+`uv run python -m dutycheck.evaluate --check-schedule`.
+
+### Tests
+
+`tests/test_hts.py` uses lines copied from the 2027 schedule. It checks the
+description path (including lines without a code), rate inheritance from a
+code's own 8-digit line, that rates are not taken from a different code, that
+original text is kept, which rate forms are converted to numbers, and that
+loading one edition leaves other editions untouched.
+
+## 9. Planned components
+
 - **Agent loop.** Search the rulings, send 3 to 5 short passages to the local
   model, and return a verdict.
