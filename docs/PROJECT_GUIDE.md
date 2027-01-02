@@ -18,10 +18,10 @@ compare them with past U.S. Customs rulings, and recommend one of four verdicts:
 
 A person will approve every verdict.
 
-**What exists today** is the data preparation: the rulings database and a
-reviewed test set for measuring the agent. The agent, search, and tariff data
-are not built yet. Sections 4 and 5 describe what is built; section 6 lists
-what is planned.
+**What exists today** is the data preparation (the rulings database and a
+reviewed test set) and a keyword-search baseline that sets the score the agent
+must beat. The agent and the tariff data are not built yet. Sections 4 to 6
+describe what is built; section 7 lists what is planned.
 
 ## 2. Overview
 
@@ -42,7 +42,7 @@ what is planned.
 | Rulings pipeline (`src/dutycheck/rulings.py`) | Built |
 | Test set (`src/dutycheck/test_set.py`) | Built |
 | Tariff schedule and duty rates pipelines | Planned |
-| Search baseline | Planned |
+| Search baseline and scoring (`baseline.py`, `evaluate.py`) | Built |
 | Agent loop, verification, API and demo | Planned |
 
 ## 3. Background
@@ -320,11 +320,109 @@ a change in the candidates (as after a rule change), a case that no longer
 qualifies stops the run, a changed label changes the fingerprint and is named,
 refilling replaces only the gap, and a group over 100 stops the run.
 
-## 6. Planned components
+## 6. Search baseline and scoring (`baseline.py`, `evaluate.py`)
 
-- **Search baseline.** Search past rulings (following the time rule) and measure
-  how often the most similar one has the right code. The agent should beat this
-  score.
+### Purpose
+
+A simple method to compare the agent against: for each test case, find the most
+similar earlier ruling and predict its code. If the agent can't beat this, it
+isn't adding anything.
+
+Run, in order, after the test set is built:
+
+```
+uv run python -m dutycheck.baseline    # predictions -> data/baseline/bm25_predictions.csv
+uv run python -m dutycheck.evaluate    # scores -> eval/results/bm25_baseline.md
+```
+
+### How BM25 works
+
+BM25 is keyword search. It scores how well a past ruling's description matches
+the test case's description:
+
+- Shared words count, and rare words count more: "thermistor" (in few rulings)
+  outweighs "plastic" (in thousands).
+- Repeating a word has diminishing returns, and long descriptions are scaled
+  down so they don't win just by containing more words.
+
+Words are lowercased, common words ("the", "and") are dropped, and words are
+reduced to their stem ("gloves" -> "glove"). Numbers and model codes are
+ignored. DuckDB's full-text extension does this word processing and stores an
+index of the words in each description.
+
+### The search corpus
+
+Past rulings that can be retrieved, stored in `data/baseline.duckdb` (built from
+the main database, which is never modified):
+
+- Rulings with exactly one final code and no HOLDING section, the same
+  reliability rules as the test set. A prediction needs one code per ruling.
+- The 200 test rulings are removed.
+- Descriptions are cleaned with the same function as the test inputs, so both
+  sides of the search are prepared the same way. Pre-2022 rulings are included:
+  their numbers can't be cited, but they are valid evidence for a prediction.
+
+### Preventing leakage
+
+- **No self-lookup.** Test rulings are not in the corpus.
+- **Time rule.** Each case can only retrieve rulings published strictly before
+  its date.
+- **Time-correct scoring.** DuckDB's built-in BM25 computes word rarity and
+  average description length over every indexed ruling, including later ones.
+  `baseline.py` computes BM25 itself, counting only earlier rulings. A test
+  checks that its scores equal DuckDB's exactly when no time filter applies.
+- **Answers stay out.** `baseline.py` reads only the agent's inputs. The answer
+  key is read only by `evaluate.py`.
+
+### Evaluation
+
+The prediction is the top-1 ruling's final code. The verdict is "agree" if it
+equals the proposed code (all 10 digits), otherwise "disagree". A case with no
+prediction counts as wrong. Every metric is reported for agree and disagree
+cases separately:
+
+| Metric | Question it answers |
+|---|---|
+| Verdict accuracy | Did it give the right verdict? |
+| Correct code | Did it find Customs' exact code? For disagree cases, this shows whether it found the right alternative or just disagreed. |
+| hit@5 | Is Customs' code among the top 5 results? The agent will read about that many, so this limits what the agent can get right. |
+| Top-5 vote | The most common code in the top 5, scored like top-1. |
+| Balanced accuracy | The average of the two groups' verdict accuracy. Always giving the same verdict scores 50%. |
+
+`evaluate.py` works on any predictions file with a `case_id` and
+`predicted_code`, so the agent will be scored the same way.
+
+### Results
+
+See `eval/results/bm25_baseline.md`. Balanced verdict accuracy is 58%. The high
+verdict accuracy on disagree cases mostly comes from the 10-digit rule: any
+mismatch counts as "disagree", even when the predicted code is also wrong.
+The correct-code rate and hit@5 are better measures of what search finds.
+
+Things that slightly affect the numbers:
+
+- **8-digit corpus codes.** 778 corpus rulings have an 8-digit final code. Under
+  the 10-digit rule these can never match, so they push verdicts slightly toward
+  "disagree" (they were the top-1 result in 4 cases).
+- **Excluded near-duplicates.** Rulings excluded from the test set as
+  near-duplicates stay in the corpus. They can be retrieved when they are dated
+  earlier, which is fair under the time rule but flatters the baseline a little
+  (3 of the 1,000 results).
+- **Manual edits.** The automatic description cleaning is identical for the
+  corpus and the test inputs. The manual edits in `eval/description_edits.csv`
+  apply only to test inputs, since they were made while reviewing those cases.
+
+### Tests
+
+`tests/test_baseline.py` checks that scores equal DuckDB's built-in BM25 when
+nothing is filtered, that only strictly earlier rulings are returned, that later
+rulings don't change scores, the majority vote's tie-breaking, and the metrics
+on a small worked example.
+
+## 7. Planned components
+
+- **Embedding search.** Compare semantic search with BM25 on the same test set
+  and evaluation rules.
 - **Tariff schedule and duty rates.** Load the official code list and yearly duty
   rates from USITC, and check the test set's answers against the 2027 schedule.
 - **Agent loop.** Search the rulings, send 3 to 5 short passages to the local

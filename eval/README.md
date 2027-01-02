@@ -9,6 +9,7 @@ come across them. See section 5 of [docs/PROJECT_GUIDE.md](../docs/PROJECT_GUIDE
 | `test_set_fingerprint.txt` | A SHA-256 of every case's inputs and answers. The build stops if it no longer matches, so the test set can't change without notice. |
 | `excluded_rulings.csv` | Rulings left out after manual review, with the reason for each. |
 | `description_edits.csv` | Phrases removed from product descriptions because they hinted at the answer. |
+| `results/` | Summary scores for each method (e.g. `bm25_baseline.md`), by group only. Per-case predictions stay in `data/`, since they reveal answers. |
 
 ## The test set is frozen
 

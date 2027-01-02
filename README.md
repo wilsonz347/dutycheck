@@ -4,11 +4,12 @@ An AI agent that checks a proposed import tariff code against past
 U.S. Customs rulings, then recommends: agree, disagree, need
 information, or escalate. A person approves every decision.
 
-**Status:** in development. Only data preparation is done; there is no
-agent yet, so there are no results.
+**Status:** in development. Data preparation and a search baseline are
+done; there is no agent yet.
 
-- **Done:** rulings database, and a reviewed test set of 200 cases.
-- **Not started:** tariff schedule and duty rates data, search baseline,
+- **Done:** rulings database, a reviewed test set of 200 cases, and a
+  keyword-search (BM25) baseline to compare the agent against.
+- **Not started:** embedding search, tariff schedule and duty rates data,
   the agent, verification, API and demo.
 
 For how the project works, see [docs/PROJECT_GUIDE.md](docs/PROJECT_GUIDE.md).
@@ -21,6 +22,8 @@ Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/).
 uv sync                                # install dependencies
 uv run python -m dutycheck.rulings     # download rulings, build data/dutycheck.duckdb
 uv run python -m dutycheck.test_set    # build the test set files in data/test_set/
+uv run python -m dutycheck.baseline    # search baseline predictions
+uv run python -m dutycheck.evaluate    # score them -> eval/results/bm25_baseline.md
 uv run pytest                          # run the tests
 ```
 
@@ -31,7 +34,8 @@ build. Data files stay in `data/`, which is not in git.
 - [x] Rulings data pipeline
 - [ ] Tariff schedule and duty rates data
 - [x] Test set (200 reviewed cases)
-- [ ] Search baseline
+- [x] Search baseline (BM25)
+- [ ] Embedding search comparison
 - [ ] Agent loop
 - [ ] Mandatory verification
 - [ ] API and demo
