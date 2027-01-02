@@ -27,3 +27,8 @@ dev = [
     "pytest>=9.2.0",
     "ruff>=0.17.8",
 ]
+
+[tool.dutycheck]
+# Local models run through Ollama. Change these to compare models without
+# changing code.
+embedding_model = "qwen3-embedding:0.6b"

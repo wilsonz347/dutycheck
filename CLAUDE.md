@@ -46,6 +46,8 @@ Rulings come from an unofficial Hugging Face copy of Customs' CROSS site
 - Use the latest HTS edition. Check for a newer edition or revision before relying on one.
 
 ## Local model
+- Embedding model: `qwen3-embedding:0.6b` through Ollama, set in `pyproject.toml`
+  under `[tool.dutycheck]`.
 - Model: Qwen3.5-9B through Ollama (`qwen3.5:9b-q4_K_M`). Keep the model name in
   config, never hardcoded.
 - Run Ollama as the Mac app, not in Docker, because Docker on a Mac can't use the

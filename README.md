@@ -7,10 +7,11 @@ information, or escalate. A person approves every decision.
 **Status:** in development. Data preparation and a search baseline are
 done; there is no agent yet.
 
-- **Done:** rulings database, a reviewed test set of 200 cases, and a
-  keyword-search (BM25) baseline to compare the agent against.
-- **Not started:** embedding search, tariff schedule and duty rates data,
-  the agent, verification, API and demo.
+- **Done:** rulings database, a reviewed test set of 200 cases, and two
+  search baselines to compare the agent against: keyword search (BM25) and
+  embedding search.
+- **Not started:** tariff schedule and duty rates data, the agent,
+  verification, API and demo.
 
 For how the project works, see [docs/PROJECT_GUIDE.md](docs/PROJECT_GUIDE.md).
 
@@ -27,6 +28,9 @@ uv run python -m dutycheck.evaluate    # score them -> eval/results/bm25_baselin
 uv run pytest                          # run the tests
 ```
 
+Embedding search is a separate step that needs Ollama; see the project
+guide, section 7.
+
 The first step downloads about 300 MB and takes about a minute to
 build. Data files stay in `data/`, which is not in git.
 
@@ -35,7 +39,7 @@ build. Data files stay in `data/`, which is not in git.
 - [ ] Tariff schedule and duty rates data
 - [x] Test set (200 reviewed cases)
 - [x] Search baseline (BM25)
-- [ ] Embedding search comparison
+- [x] Embedding search comparison
 - [ ] Agent loop
 - [ ] Mandatory verification
 - [ ] API and demo
